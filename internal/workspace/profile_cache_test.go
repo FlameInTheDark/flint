@@ -4,7 +4,6 @@ import (
         "os"
         "path/filepath"
         "strings"
-        "sync"
         "testing"
         "time"
 
@@ -124,21 +123,9 @@ func TestProfileLoaderStateAndAsyncParse(t *testing.T) {
                 t.Fatal(err)
         }
         dispatch := make(chan func(), 64)
-        var pumpDone sync.WaitGroup
-        pumpDone.Add(1)
-        stop := make(chan struct{})
-        go func() { // pump the dispatch queue onto this test's goroutine
-                defer pumpDone.Done()
-                for {
-                        select {
-                        case f := <-dispatch:
-                                f()
-                        case <-stop:
-                                return
-                        }
-                }
-        }()
-        defer func() { close(stop); pumpDone.Wait() }()
+        // Like the real UI event loop, only the calling goroutine may
+        // apply callbacks or inspect workspace state. A second pump goroutine
+        // used to race every assertion below against applyLoadedProfile.
 
         ws := New("prof-async")
         ws.Root = proot
@@ -146,11 +133,14 @@ func TestProfileLoaderStateAndAsyncParse(t *testing.T) {
         ws.apply = func(f func(*Workspace)) { f(ws) }
         ws.loadProfileFile(src)
 
-        deadline := time.Now().Add(5 * time.Second)
-        for time.Now().Before(deadline) {
-                time.Sleep(2 * time.Millisecond)
-                if !ws.prof.loading && ws.prof.tree != nil {
-                        break
+        deadline := time.NewTimer(5 * time.Second)
+        defer deadline.Stop()
+        for ws.prof.loading || ws.prof.tree == nil {
+                select {
+                case f := <-dispatch:
+                        f()
+                case <-deadline.C:
+                        t.Fatal("the async file load never landed")
                 }
         }
         if ws.prof.loading || ws.prof.prof == nil || ws.prof.tree == nil {

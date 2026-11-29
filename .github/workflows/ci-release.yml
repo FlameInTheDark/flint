@@ -31,6 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y fonts-dejavu-core fonts-dejavu-extra fonts-liberation
+      - run: go vet ./...
       - run: go build ./...
       - name: Test on Linux
         if: runner.os == 'Linux'

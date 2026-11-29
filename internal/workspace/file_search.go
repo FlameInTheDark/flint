@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -49,6 +48,7 @@ type FileSearchState struct {
 	queryCancel                context.CancelFunc
 	queryVersion               uint64
 	queryLoading, queryLimited bool
+	ranking                    fileSearchRanking
 }
 
 // projectFiles does not follow symlinks and skips the same ignored folders as
@@ -96,66 +96,6 @@ func projectFiles(ctx context.Context, root string) ([]projectFile, bool, error)
 		return nil
 	})
 	return files, truncated, err
-}
-
-func fileSearchScore(path, query string) (int, bool) {
-	path = strings.ToLower(path)
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
-		return len(path), true
-	}
-	name := filepath.Base(path)
-	if strings.HasPrefix(name, query) {
-		return len(name) - len(query), true
-	}
-	if at := strings.Index(name, query); at >= 0 {
-		return 100 + at, true
-	}
-	if at := strings.Index(path, query); at >= 0 {
-		return 200 + at, true
-	}
-	q := []rune(query)
-	at := 0
-	gaps := 0
-	for _, r := range path {
-		if at < len(q) && r == q[at] {
-			at++
-		} else if at > 0 && at < len(q) {
-			gaps++
-		}
-	}
-	if at == len(q) {
-		return 500 + gaps, true
-	}
-	return 0, false
-}
-
-func (s *FileSearchState) visible() []projectFile {
-	type scored struct {
-		file  projectFile
-		score int
-	}
-	var matches []scored
-	query := s.Filter.String()
-	for _, f := range s.Files {
-		if score, ok := fileSearchScore(f.relative, query); ok {
-			matches = append(matches, scored{f, score})
-		}
-	}
-	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].score != matches[j].score {
-			return matches[i].score < matches[j].score
-		}
-		return strings.ToLower(matches[i].file.relative) < strings.ToLower(matches[j].file.relative)
-	})
-	if len(matches) > 200 {
-		matches = matches[:200]
-	}
-	out := make([]projectFile, len(matches))
-	for i, m := range matches {
-		out[i] = m.file
-	}
-	return out
 }
 
 func (ws *Workspace) closeFileSearch() {
