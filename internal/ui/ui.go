@@ -11,6 +11,7 @@ import (
 	"github.com/FlameInTheDark/go-gpui/elements"
 	"github.com/FlameInTheDark/go-gpui/font"
 	"github.com/FlameInTheDark/go-gpui/geometry"
+	"github.com/FlameInTheDark/go-gpui/gpui"
 	"github.com/FlameInTheDark/go-gpui/text"
 )
 
@@ -133,4 +134,33 @@ func MonoText(s string, c gc.Hsla) *elements.Text {
 	return elements.NewText(s).WithRuns([]text.TextRun{
 		{Len: len(s), Font: font.Font{Family: "Monospace", Weight: font.WeightNormal}, Color: c},
 	})
+}
+
+// EdgeStrip returns a 1px solid strip anchored to one edge of the parent
+// ("l"|"r"|"t"|"b"): a hairline divider drawn as its own solid quad.
+//
+// Element borders are NOT rasterized like the rest of the quad: any quad
+// carrying a border walks the per-pixel signed-distance path over its
+// WHOLE area, so a bordered full-height panel (the project tree, the
+// editor rail) paid the most expensive raster path for one line of
+// pixels. Drawing the hairline as its own 1px strip keeps the parent on
+// the solid fast path; the strip itself is a 1px solid quad. The parent
+// must be position:Relative (or have a positioned ancestor) and the strip
+// is appended last so it paints over sibling content exactly where the
+// border sat (inside the element bounds).
+func EdgeStrip(edge string, c gc.Hsla) gpui.Element {
+	switch edge {
+	case "l":
+		return elements.NewDiv().Absolute().Left(Px(0)).Top(Px(0)).Bottom(Px(0)).
+			W(Px(1)).BgColor(c)
+	case "r":
+		return elements.NewDiv().Absolute().Right(Px(0)).Top(Px(0)).Bottom(Px(0)).
+			W(Px(1)).BgColor(c)
+	case "t":
+		return elements.NewDiv().Absolute().Top(Px(0)).Left(Px(0)).Right(Px(0)).
+			H(Px(1)).BgColor(c)
+	default: // "b"
+		return elements.NewDiv().Absolute().Bottom(Px(0)).Left(Px(0)).Right(Px(0)).
+			H(Px(1)).BgColor(c)
+	}
 }

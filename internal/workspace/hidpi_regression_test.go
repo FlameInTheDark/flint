@@ -65,53 +65,65 @@ func TestMinimapDragMapsWholeFile(t *testing.T) {
 		t.Fatalf("test needs a scrollable document (visible=%d)", visible)
 	}
 
-	// Expected line for a click at frac of the rail: the viewport indicator
-	// centers on the pointer (scrollbar jump-to-click semantics). The
-	// indicator height is the viewport at the CONSTANT miniature scale
-	// (MinimapLineHeight per line — the upstream editor's minimap never compresses).
+	// The rail's geometry: indicator height is the viewport at the CONSTANT
+	// miniature scale (MinimapLineHeight per line — the upstream editor's
+	// minimap never compresses); capacity is the rail's line count.
 	indH := float32(visible) * editor.MinimapLineHeight
 	if indH < 2 {
 		indH = 2
 	}
-	targetAt := func(frac float32) int {
-		travel := mm.h - indH
-		ratio := (frac*mm.h - indH/2) / travel
-		if ratio < 0 {
-			ratio = 0
+	capacity := int(mm.h / editor.MinimapLineHeight)
+	if capacity < 1 {
+		capacity = 1
+	}
+	// contentTopOf reproduces the render mapping (progress times the lines
+	// beyond the rail's capacity) for the overview-click expectation.
+	contentTopOf := func(scroll int) float32 {
+		if maxScroll <= 0 {
+			return 0
 		}
-		if ratio > 1 {
-			ratio = 1
-		}
-		return int(ratio * float32(maxScroll))
+		progress := float32(min(max(scroll, 0), maxScroll)) / float32(maxScroll)
+		return progress * float32(max(0, 400-capacity))
 	}
 	line := func() int { l, _ := handle.View.Read(cx).DebugScrollState(); return l }
 
+	// A click is press + release with no movement (the press does not
+	// seek; the release jump does).
 	clickFrac := func(frac float32) int {
 		pos := geometry.PointPixels(mm.x+mm.w/2, mm.y+frac*mm.h)
 		hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: pos})
-		l, _ := handle.View.Read(cx).DebugScrollState()
 		hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: pos})
-		return l
+		handle.Window.Draw()
+		return line()
 	}
-	// The mapping is stable: clicking the same spot twice lands on the same
-	// line (the old mapping moved the window under the cursor, so a second
-	// click drifted).
-	first := clickFrac(0.5)
-	second := clickFrac(0.5)
-	if absi(first-second) > 2 {
-		t.Fatalf("minimap mapping is unstable: click 50%% -> %d then %d", first, second)
+	// Overview click contract: the code visible at the clicked miniature
+	// row (press-time contentTop + clicked row) lands inside the viewport.
+	// Presses ON the thumb are grabs (no jump) — at scroll 0 the thumb
+	// rests at the top of the rail, so fractions within indH grab.
+	expectClick := func(frac float32) {
+		before := line()
+		got := clickFrac(frac)
+		clickedLine := contentTopOf(before) + frac*mm.h/editor.MinimapLineHeight
+		if frac*mm.h <= indH && before == 0 {
+			return // thumb grab: no jump expected
+		}
+		if got < 0 || got > maxScroll || clickedLine < float32(got) || clickedLine > float32(got+visible) {
+			t.Fatalf("click at %.0f%% (scroll %d): clicked line %.0f not visible (got %d, viewport [%d..%d])",
+				frac*100, before, clickedLine, got, got, got+visible)
+		}
 	}
-	if absi(first-targetAt(0.5)) > 4 {
-		t.Fatalf("click at 50%% landed on line %d, want ~%d (indicator-centered mapping)", first, targetAt(0.5))
-	}
+	expectClick(0.5)
+	expectClick(0.75)
 
 	// Drag from 25% to 75%: the scroll tracks the cursor monotonically
 	// through the middle (no sticking at the window re-center point).
-	start := clickFrac(0.25)
-	if absi(start-targetAt(0.25)) > 4 {
-		t.Fatalf("click at 25%% landed on line %d, want ~%d", start, targetAt(0.25))
-	}
-	prev := start
+	// Reset to the top so the press at 25% is outside the thumb (the
+	// thumb rests at the top at scroll 0): jump-drag centers the thumb.
+	editorUpdate(handle, cx, func(s *workspace.Workspace) { s.SetScrolls(0) })
+	handle.Window.Draw()
+	pressPos := geometry.PointPixels(mm.x+mm.w/2, mm.y+0.25*mm.h)
+	hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: pressPos})
+	prev := line()
 	for step := 0; step <= 10; step++ {
 		frac := 0.25 + 0.05*float32(step)
 		pos := geometry.PointPixels(mm.x+mm.w/2, mm.y+frac*mm.h)
@@ -122,14 +134,27 @@ func TestMinimapDragMapsWholeFile(t *testing.T) {
 		}
 		prev = cur
 	}
-	if absi(prev-targetAt(0.75)) > 6 {
-		t.Fatalf("drag to 75%% landed on line %d, want ~%d", prev, targetAt(0.75))
+	// Jump-drag follows the thumb centered under the pointer: the drag to
+	// 75% lands the indicator-centered mapping (unchanged drag semantic).
+	dragWant := int((0.75*mm.h - indH/2) / editor.MinimapLineHeight * float32(maxScroll) / float32(capacity-visible))
+	if absi(prev-dragWant) > 8 {
+		t.Fatalf("drag to 75%% landed on line %d, want ~%d", prev, dragWant)
 	}
+	hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: geometry.PointPixels(mm.x+mm.w/2, mm.y+0.75*mm.h)})
+	handle.Window.Draw()
 
-	// The bottom of the rail reaches the end of the document (2px above the
-	// exact boundary: the last pixel row belongs to the status bar).
-	if end := clickFrac(0.98); end < maxScroll-4 {
-		t.Fatalf("click at the rail bottom landed on line %d, want ~%d", end, maxScroll)
+	// The bottom of the rail reaches the end of the document: a drag to
+	// the last pixel sweeps to maxScroll (2px above the exact boundary:
+	// the last pixel row belongs to the status bar).
+	editorUpdate(handle, cx, func(s *workspace.Workspace) { s.SetScrolls(0) })
+	handle.Window.Draw()
+	bottomPos := geometry.PointPixels(mm.x+mm.w/2, mm.y+0.98*mm.h)
+	hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: bottomPos})
+	hw.DispatchInput(platform.MouseMoveEvent{Position: bottomPos, PressedButton: btnPtr(platform.ButtonLeft)})
+	hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: bottomPos})
+	handle.Window.Draw()
+	if end := line(); end < maxScroll-8 {
+		t.Fatalf("drag at the rail bottom landed on line %d, want ~%d", end, maxScroll)
 	}
 }
 

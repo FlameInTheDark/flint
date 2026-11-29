@@ -127,15 +127,18 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 		rowsEl = rowsEl.TextSize(ui.AbsPx(cfg.FontSizePx))
 	}
 
+	// One selection-background view per frame: the per-row fetch escaped a
+	// fresh heap color for every visible terminal row.
+	selBg := t.SelectionBackground()
 	nRows := 0
 	for i, cells := range visibleRows {
 		absRow := first + i
 		selLo, selHi := selSpan(snap, absRow)
-		rowsEl = rowsEl.Child(gridRow(cfg, t, cells, lineH, selLo, selHi, hasSel))
+		rowsEl = rowsEl.Child(gridRow(cfg, t, selBg, cells, lineH, selLo, selHi, hasSel))
 		nRows++
 	}
 	if nRows == 0 {
-		rowsEl = rowsEl.Child(gridRow(cfg, t, textRow("(terminal)", cols), lineH, -1, -1, false))
+		rowsEl = rowsEl.Child(gridRow(cfg, t, selBg, textRow("(terminal)", cols), lineH, -1, -1, false))
 		nRows++
 	}
 
@@ -295,10 +298,13 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 	header := renderHeader(cfg, t, snap)
 	strip := renderResizeStrip(cfg, t)
 
-	panel := elements.NewDiv().ID(ui.StructID("terminal-panel")).Flex().FlexCol().H(ui.Px(cfg.Height)).
+	panel := elements.NewDiv().ID(ui.StructID("terminal-panel")).Flex().FlexCol().Relative().H(ui.Px(cfg.Height)).
 		FlexShrink(0).
-		BgColor(t.Surface).BorderT_1().BorderColor(t.Surface1)
-	panel = panel.Child(strip).Child(header).Child(body)
+		BgColor(t.Surface)
+	// Top hairline as a solid strip, not a border: a bordered quad walks
+	// the per-pixel SDF raster path over its whole area; the strip paints
+	// the same line on the solid fast path.
+	panel = panel.Child(strip).Child(header).Child(body).Child(ui.EdgeStrip("t", t.Surface1))
 	return panel
 }
 
@@ -344,7 +350,7 @@ func textRow(s string, cols int) []Cell {
 
 // gridRow converts one grid row into merged styled text runs (selection
 // and reverse-video fold into the run backgrounds) and renders it.
-func gridRow(cfg PaneConfig, t ui.Theme, cells []Cell, lineH float32, selLo, selHi int, hasSel bool) gpui.Element {
+func gridRow(cfg PaneConfig, t ui.Theme, selBg *gc.Hsla, cells []Cell, lineH float32, selLo, selHi int, hasSel bool) gpui.Element {
 	var sb strings.Builder
 	var runs []text.TextRun
 
@@ -373,7 +379,6 @@ func gridRow(cfg PaneConfig, t ui.Theme, cells []Cell, lineH float32, selLo, sel
 			}
 		}
 		if st.sel {
-			selBg := t.SelectionBackground()
 			bgc = *selBg
 		}
 		run := text.TextRun{

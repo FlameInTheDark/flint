@@ -24,6 +24,28 @@ type TreeNode struct {
         Loaded   bool
         Children []*TreeNode
         Parent   *TreeNode
+        // gen is the tree's shared mutation counter (every node of one tree
+        // carries the same pointer): the flattened-row render cache keys on
+        // it, so an expansion/reload bumps ONE counter instead of the cache
+        // diffing node state. nil (trees built by hand in tests) disables
+        // the cache — the render then flattens every frame.
+        gen *uint64
+}
+
+// touch marks the tree's visible-row set changed (expansion flips,
+// reloads, async loads). UI-thread only, like every tree mutation.
+func (n *TreeNode) touch() {
+        if n.gen != nil {
+                *n.gen++
+        }
+}
+
+// treeGen reports the tree's mutation counter (0 when uncached).
+func (n *TreeNode) treeGen() uint64 {
+        if n.gen == nil {
+                return 0
+        }
+        return *n.gen
 }
 
 // ignoredEntries are never listed (like the upstream editor's default file ignores).
@@ -43,6 +65,7 @@ func NewTree(root string) *TreeNode {
                 Name:  filepath.Base(abs),
                 Path:  abs,
                 IsDir: true,
+                gen:   new(uint64),
         }
         n.EnsureLoaded()
         return n
@@ -54,11 +77,28 @@ func (n *TreeNode) EnsureLoaded() {
                 return
         }
         n.Loaded = true
-        entries, err := os.ReadDir(n.Path)
+        n.Children = listTreeChildren(n.Path, n)
+        n.touch()
+}
+
+// listTreeChildren lists a directory into sorted tree nodes (dirs first,
+// then names, case-insensitive). Pure filesystem work with no tree
+// mutation, so callers may run it on a worker goroutine and hand the
+// result back to the UI thread (the async folder expansion). Sorting
+// compares precomputed lowercase keys: comparing strings.ToLower inline
+// allocated a fresh string per comparison, O(n log n) allocations for a
+// large folder.
+func listTreeChildren(path string, parent *TreeNode) []*TreeNode {
+        entries, err := os.ReadDir(path)
         if err != nil {
-                return
+                return nil
         }
-        var dirs, files []*TreeNode
+        type keyedEntry struct {
+                node  *TreeNode
+                lower string
+        }
+        dirs := make([]keyedEntry, 0, len(entries)/4)
+        files := make([]keyedEntry, 0, len(entries))
         for _, e := range entries {
                 name := e.Name()
                 if ignoredEntries[name] {
@@ -66,24 +106,34 @@ func (n *TreeNode) EnsureLoaded() {
                 }
                 child := &TreeNode{
                         Name:   name,
-                        Path:   filepath.Join(n.Path, name),
+                        Path:   filepath.Join(path, name),
                         IsDir:  e.IsDir(),
-                        Parent: n,
+                        Parent: parent,
+                        gen:    parent.gen,
                 }
                 if e.Type()&os.ModeSymlink != 0 {
                         if info, err := os.Stat(child.Path); err == nil {
                                 child.IsDir = info.IsDir()
                         }
                 }
+                entry := keyedEntry{node: child, lower: strings.ToLower(name)}
                 if child.IsDir {
-                        dirs = append(dirs, child)
+                        dirs = append(dirs, entry)
                 } else {
-                        files = append(files, child)
+                        files = append(files, entry)
                 }
         }
-        sort.Slice(dirs, func(i, j int) bool { return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name) })
-        sort.Slice(files, func(i, j int) bool { return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name) })
-        n.Children = append(append([]*TreeNode{}, dirs...), files...)
+        byLower := func(a, b keyedEntry) bool { return a.lower < b.lower }
+        sort.Slice(dirs, func(i, j int) bool { return byLower(dirs[i], dirs[j]) })
+        sort.Slice(files, func(i, j int) bool { return byLower(files[i], files[j]) })
+        children := make([]*TreeNode, 0, len(dirs)+len(files))
+        for _, e := range dirs {
+                children = append(children, e.node)
+        }
+        for _, e := range files {
+                children = append(children, e.node)
+        }
+        return children
 }
 
 // Reload re-lists a directory node (after fs operations), preserving the
@@ -92,6 +142,7 @@ func (n *TreeNode) Reload() {
         if !n.IsDir {
                 return
         }
+        n.touch()
         expanded := map[string]bool{}
         for _, c := range n.Children {
                 if c.Expanded {
@@ -172,6 +223,12 @@ type TreeCallbacks struct {
         // workspace; per-render handles lose cross-frame requests because the
         // element tree rebuilds every frame).
         Scroll *elements.ScrollHandle
+        // Rows returns the flattened visible rows (the workspace's cached
+        // flatten, keyed on the tree's mutation counter: an expanded folder
+        // used to re-walk and re-allocate the whole visible tree every
+        // frame — O(expanded rows) of churn per paint on huge folders).
+        // nil flattens per frame (bare-state callers).
+        Rows func() []treeRow
         // Measure returns a string's rendered width in the panel's font
         // (label widths set the rows' definite widths for horizontal scroll).
         Measure func(string) float32
@@ -193,9 +250,13 @@ type TreeCallbacks struct {
 // highlight; the panel width is user-resizable by dragging its inner edge,
 // and the list scrolls horizontally when rows are wider than the panel.
 func RenderTree(root *TreeNode, t ui.Theme, activePath string, width float32, cb TreeCallbacks) gpui.Element {
-        header := elements.NewDiv().Flex().ItemsCenter().H(ui.Px(ui.TreeHeaderH)).
+        header := elements.NewDiv().Flex().ItemsCenter().Relative().H(ui.Px(ui.TreeHeaderH)).
                 FlexShrink(0). // the header keeps its height while the list scrolls
-                Px(ui.DefPx(10)).Gap(ui.DefPx(6)).BgColor(t.Surface).BorderB_1().BorderColor(t.Surface1).
+                Px(ui.DefPx(10)).Gap(ui.DefPx(6)).BgColor(t.Surface).
+                // The hairline under the header is a solid strip, not a border:
+                // a bordered quad walks the per-pixel SDF raster path over its
+                // whole area; the strip paints the same line on the fast path.
+                Child(ui.EdgeStrip("b", t.Surface1)).
                 Child(elements.NewDiv().TextSize(ui.AbsPx(12)).Child(elements.NewText("Project").WithTextColor(t.Text)))
         name := root.Name
         if r := []rune(name); len(r) > 14 {
@@ -216,7 +277,11 @@ func RenderTree(root *TreeNode, t ui.Theme, activePath string, width float32, cb
         }
 
         var rows []treeRow
-        flattenVisible(root, 0, &rows)
+        if cb.Rows != nil {
+                rows = cb.Rows()
+        } else {
+                flattenVisible(root, 0, &rows)
+        }
 
         // Scrollbar geometry from the handle's mirrored state (one frame of
         // lag, the same timing as the editor's scrollbars).
@@ -532,9 +597,12 @@ func RenderTree(root *TreeNode, t ui.Theme, activePath string, width float32, cb
         }
 
         panel := elements.NewDiv().Flex().FlexCol().Relative().W(ui.Px(width)).FlexShrink(0).
-                BgColor(t.Surface).BorderR_1().BorderColor(t.Surface1).
+                BgColor(t.Surface).
                 Child(header).
-                Child(list)
+                Child(list).
+                // Right hairline as a solid strip (see the header note): the
+                // bordered panel body sat on the per-pixel SDF raster path.
+                Child(ui.EdgeStrip("r", t.Surface1))
 
         // The vertical scrollbar overlays the panel's right edge (inset by the
         // resize grip) only when the rows overflow the viewport.
@@ -707,6 +775,7 @@ func collapseTree(n *TreeNode) {
                 child.Expanded = false
                 collapseTree(child)
         }
+        n.touch()
 }
 
 // ---------------------------------------------------------------------------

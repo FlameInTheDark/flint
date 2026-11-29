@@ -840,7 +840,11 @@ func renderDebug(ws *Workspace, snap debugger.Snapshot, t ui.Theme, update updat
 	if s == nil {
 		label = "Go Debug"
 	}
-	controls := elements.NewDiv().ID(ui.StructID("debug-controls")).Flex().ItemsCenter().H(ui.Px(32)).FlexShrink(0).Px(ui.DefPx(6)).Gap(ui.DefPx(2)).BgColor(t.Surface).BorderB_1().BorderColor(t.Surface1).
+	// Hairlines are solid strips, not borders: a bordered quad walks the
+	// per-pixel SDF raster path over its whole area; the strip paints the
+	// same line on the solid fast path.
+	controls := elements.NewDiv().ID(ui.StructID("debug-controls")).Flex().ItemsCenter().Relative().H(ui.Px(32)).FlexShrink(0).Px(ui.DefPx(6)).Gap(ui.DefPx(2)).BgColor(t.Surface).
+		Child(ui.EdgeStrip("b", t.Surface1)).
 		Child(elements.NewDiv().MinW_0().OverflowHidden().WhitespaceNowrap().Child(elements.NewText(label).WithTextColor(t.Text))).Child(elements.NewDiv().FlexGrow(1))
 	addControl := func(id, icon, tip string, col gc.Hsla, fn func(*gpui.Window)) {
 		controls.Child(debugIconButton(t, "debug-"+id, icon, col, fn, tip))
@@ -945,8 +949,10 @@ func renderDebug(ws *Workspace, snap debugger.Snapshot, t ui.Theme, update updat
 		}
 		body = list.element(t)
 	}
-	return elements.NewDiv().ID(elements.ButtonID("debug-panel")).Flex().FlexCol().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).
-		BgColor(t.EditorBg).BorderT_1().BorderColor(t.Surface1).
+	return elements.NewDiv().ID(elements.ButtonID("debug-panel")).Flex().FlexCol().Relative().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).
+		BgColor(t.EditorBg).
+		// Top hairline as a solid strip (see the controls note above).
+		Child(ui.EdgeStrip("t", t.Surface1)).
 		// The dock resize strip rides the panel's top edge: dragging it
 		// re-anchors the shared dock height (same as the terminal's edge).
 		Child(renderDockResize("debug-resize", t, func(y float32, w *gpui.Window) {
@@ -961,7 +967,9 @@ func renderDebug(ws *Workspace, snap debugger.Snapshot, t ui.Theme, update updat
 // scrolls on its own (the headers stay
 // visible while the content moves.
 func debugSegment(id, title, note string, list *elements.Div, t ui.Theme) *elements.Div {
-	header := elements.NewDiv().ID(ui.StructID("debug-seg-head-" + id)).Flex().ItemsCenter().H(ui.Px(24)).FlexShrink(0).Px(ui.DefPx(10)).Gap(ui.DefPx(8)).BgColor(t.Surface).BorderB_1().BorderColor(t.Surface1).TextSize(ui.AbsPx(11))
+	header := elements.NewDiv().ID(ui.StructID("debug-seg-head-" + id)).Flex().ItemsCenter().Relative().H(ui.Px(24)).FlexShrink(0).Px(ui.DefPx(10)).Gap(ui.DefPx(8)).BgColor(t.Surface).TextSize(ui.AbsPx(11)).
+		// Hairline as a solid strip (see the controls note above).
+		Child(ui.EdgeStrip("b", t.Surface1))
 	header.Child(elements.NewDiv().MinW_0().OverflowHidden().WhitespaceNowrap().Child(
 		elements.NewText(title).WithTextColor(t.Dim)))
 	if note != "" {
@@ -969,7 +977,7 @@ func debugSegment(id, title, note string, list *elements.Div, t ui.Theme) *eleme
 		header.Child(elements.NewDiv().MinW_0().OverflowHidden().WhitespaceNowrap().Child(
 			elements.NewText(note).WithTextColor(t.Overlay)))
 	}
-	return elements.NewDiv().ID(ui.StructID("debug-seg-" + id)).Flex().FlexCol().Flex1().MinW_0().MinH_0().Child(header).Child(list)
+	return elements.NewDiv().ID(ui.StructID("debug-seg-" + id)).Flex().FlexCol().Relative().Flex1().MinW_0().MinH_0().Child(header).Child(list)
 }
 
 func renderDebugInspect(ws *Workspace, snap debugger.Snapshot, t ui.Theme, update updateFn, s *debugger.Session, w *gpui.Window) gpui.Element {
@@ -988,7 +996,9 @@ func renderDebugInspect(ws *Workspace, snap debugger.Snapshot, t ui.Theme, updat
 		}
 	}
 	stackSeg := debugSegment("stack", "Call Stack", goroutineNote(snap), stack.element(t), t)
-	stackSeg.BorderR_1().BorderColor(t.Surface1).FlexBasis(ui.Px(0)).FlexGrow(2)
+	stackSeg.FlexBasis(ui.Px(0)).FlexGrow(2)
+	// Right hairline as a solid strip (see the controls note above).
+	stackSeg.Child(ui.EdgeStrip("r", t.Surface1))
 
 	// Variables segment.
 	vars := debugHList("debug-variables", d.vars, nil, &d.varsTop, &d.varsLeft, w)

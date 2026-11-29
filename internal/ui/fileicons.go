@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	gc "github.com/FlameInTheDark/go-gpui/color"
-	"github.com/FlameInTheDark/go-gpui/elements"
 	"github.com/FlameInTheDark/go-gpui/gpui"
 )
 
@@ -270,13 +269,17 @@ func fileTypeSvg(spec fileIconSpec) gpui.Element {
 
 // fileTypeSvgSize renders the spec at an arbitrary size: the app always
 // uses 14px, the icon-sheet verification harness renders large copies to
-// inspect the geometry.
+// inspect the geometry. The source is parsed once and baked into an
+// atlas-cached sprite (see iconsprite.go): the project tree repaints one
+// icon per file row per frame, and the Svg element re-parsed its source
+// on every paint.
 func fileTypeSvgSize(spec fileIconSpec, size float32) gpui.Element {
 	// Official devicon logos: the "logo:" prefix selects embedded artwork
 	// (langlogos.go) instead of the 24x24 stroke geometry.
 	if key, ok := strings.CutPrefix(spec.shape, "logo:"); ok {
 		if svg, ok := logoSvg[key]; ok {
-			return elements.NewSvgFromData([]byte(svg)).W(Px(size)).H(Px(size)).FlexShrink(0)
+			slot := iconSlotFor("logo:"+key, func() string { return svg })
+			return iconSpriteOrSvg(slot, size)
 		}
 	}
 	shape := fileTypeShapes[spec.shape]
@@ -295,7 +298,8 @@ func fileTypeSvgSize(spec fileIconSpec, size float32) gpui.Element {
 	}
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="%s" fill="none"%s stroke-width="2" stroke-linecap="round" stroke-linejoin="round">%s</svg>`,
 		viewBox, strokeAttr, shape)
-	return elements.NewSvgFromData([]byte(svg)).W(Px(size)).H(Px(size)).FlexShrink(0)
+	slot := iconSlotFor("shape:"+spec.shape+":"+spec.color, func() string { return svg })
+	return iconSpriteOrSvg(slot, size)
 }
 
 // FileAccentColor exposes a file type's icon color for callers that paint

@@ -97,45 +97,39 @@ func TestMinimapSemantics(t *testing.T) {
 	}
 
 	// Clicking the minimap at a fraction seeks the editor so the clicked
-	// region lands under the viewport thumb: the exact inverse of the
-	// thumb mapping (thumb top = (scroll - contentTop) * miniH) undoes
-	// both the thumb sweep and the miniature's slow slide. At CONSTANT
-	// thumb size; click 50%: scroll ~= 50% of the scrollable range.
+	// region lands in the viewport: the overview semantic. The miniature's
+	// content slides with scroll, so the clicked row resolves against the
+	// content top AT PRESS (contentTop + clicked row) — the seek then
+	// centers that line in the viewport. A press + release with no drag is
+	// the click; presses on the thumb are grabs.
 	mm := findMinimap(t, handle)
-	clickAt := func(frac float32) int {
+	clickAt := func(frac float32) (before, after int) {
 		pos := geometry.PointPixels(mm.x+mm.w/2, mm.y+frac*mm.h)
+		before, _ = handle.View.Read(cx).DebugScrollState()
 		hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: pos})
-		l, _ := handle.View.Read(cx).DebugScrollState()
 		hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: pos})
 		handle.Window.Draw()
-		return l
+		after, _ = handle.View.Read(cx).DebugScrollState()
+		return before, after
 	}
 	indH := wantThumbH
 	mmCapacity := int(mm.h / editor.MinimapLineHeight)
-	target := func(frac float32) int {
-		want := frac*mm.h - indH/2
-		travel := mm.h - indH
-		if want < 0 {
-			want = 0
-		}
-		if want > travel {
-			want = travel
-		}
-		denom := mmCapacity - visible
-		if denom < 1 {
-			denom = 1
-		}
-		t := (want / editor.MinimapLineHeight) * float32(maxScroll) / float32(denom)
-		if t > float32(maxScroll) {
-			t = float32(maxScroll)
-		}
-		return int(t)
-	}
 	for _, frac := range []float32{0.25, 0.5, 0.75} {
-		got := clickAt(frac)
-		want := target(frac)
-		if absi(got-want) > 6 {
-			t.Fatalf("minimap click at %.0f%% landed on line %d, want ~%d", frac*100, got, want)
+		before, got := clickAt(frac)
+		if frac*mm.h <= indH && before == 0 {
+			continue // press on the thumb at scroll 0: grab, not a jump
+		}
+		// Overview contract: the clicked row's code at press time lands in
+		// the viewport (centered when the clamps allow).
+		contentTop := float32(0)
+		if maxScroll > 0 {
+			progress := float32(min(max(before, 0), maxScroll)) / float32(maxScroll)
+			contentTop = progress * float32(max(0, total-mmCapacity))
+		}
+		clickedLine := contentTop + frac*mm.h/editor.MinimapLineHeight
+		if clickedLine < float32(got) || clickedLine > float32(got+visible) {
+			t.Fatalf("minimap click at %.0f%%: clicked line %.0f not in viewport [%.0f..%.0f] (scroll %d -> %d)",
+				frac*100, clickedLine, float32(got), float32(got+visible), before, got)
 		}
 	}
 }

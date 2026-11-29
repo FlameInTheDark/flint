@@ -18,7 +18,10 @@ type minimapKey struct {
 	language string
 	palette  Palette
 	dim      gc.Hsla
-	scale    float32
+	// bg is the rail's editor background: block colors bake against it
+	// so the painted blocks are OPAQUE (see buildMinimapBlocks).
+	bg    gc.Hsla
+	scale float32
 }
 
 type minimapRow struct {
@@ -96,6 +99,18 @@ func buildMinimapBlocks(dst []minimapBlock, line string, key minimapKey, st Line
 			color = key.dim.Alpha(0.55)
 		} else {
 			color = color.Alpha(min(0.95, color.A*0.95+0.05))
+		}
+		// Bake the block against the rail background. The blocks covered
+		// nearly the whole minimap with 55-95% alpha, so every minimap
+		// pixel ran the per-pixel blend path each frame; the composited
+		// color is opaque and paints through the solid fast path (plain
+		// stores). The preview is unchanged over the rail background —
+		// the viewport indicator and cursor-line strip show through the
+		// 1px row gaps as before (through the blocks they were ~3%
+		// effective either way). Bare keys (tests) carry no background and
+		// keep the raw color.
+		if key.bg.A >= 1 {
+			color = key.bg.ToRgb().Blend(color.ToRgb()).Hsla()
 		}
 		// Coalesce with the previous block when the color matches and the
 		// gap between them is under a pixel: runs of one color separated
