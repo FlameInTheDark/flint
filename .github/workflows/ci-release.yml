@@ -45,11 +45,12 @@ jobs:
           '^(TestWindowsCommandLineQuotes|TestSessionEchoAndOneShell|TestSessionStreamsIncrementally|TestSessionNestedSubshell|TestSessionCdFollows|TestInterruptPassesCtrlC|TestCommandsQueueWhileRunning|TestSessionEnv|TestRespawnAfterExit|TestSessionStartDir)$'
       # Validate the Windows resource script (icon group + version + manifest):
       # generates rsrc_windows_amd64.syso next to main, linked by the local build.
+      # go run pkg@version works in the runner's default shell (PowerShell here);
+      # GOOS/GOARCH are unset in this job, so the tool builds for the host.
       - name: Windows icon resources
         if: runner.os == 'Windows'
         run: |
-          GOOS= GOARCH= go install github.com/tc-hib/go-winres@v0.3.3
-          "$(go env GOPATH)/bin/go-winres" make --arch amd64
+          go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64
           go build .
 
   release:
@@ -117,11 +118,11 @@ jobs:
           if [[ "$GOOS" == windows ]]; then
             # Embed the application icon, version info and manifest into the
             # exe. GOOS/GOARCH are exported for the cross build, so clear them
-            # when installing the generator or it would build for the target.
-            GOOS= GOARCH= go install github.com/tc-hib/go-winres@v0.3.3
+            # for the go toolchain (GOOS= GOARCH=) or go run would build the
+            # generator for the target and fail to execute it on the runner.
             ver="${TAG#v}"
-            "$(go env GOPATH)/bin/go-winres" make --arch "$GOARCH" \
-              --file-version "$ver" --product-version "$ver"
+            GOOS= GOARCH= go run github.com/tc-hib/go-winres@v0.3.3 make \
+              --arch "$GOARCH" --file-version "$ver" --product-version "$ver"
             go build -trimpath -ldflags='-H windowsgui' -o "$name/flint.exe" .
             zip -qr "dist/$name.zip" "$name"
           else
