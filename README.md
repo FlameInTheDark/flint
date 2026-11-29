@@ -75,6 +75,8 @@ go test ./internal/workspace -run '^$' -bench '^BenchmarkSoftwarePaint$' -benchm
 
 The headless mode drives the editor without a display and writes PNGs. Terminal integration tests require `sh`; Windows terminal tests also exercise ConPTY.
 
+See the [performance and refactoring review](docs/performance.md) for measured bottlenecks, implemented optimizations, remaining opportunities, and reproducible benchmark commands.
+
 If you're modifying both projects at once, keep them in sibling directories and create an optional local workspace from Flint:
 
 ```sh

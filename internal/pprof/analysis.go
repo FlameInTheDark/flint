@@ -34,49 +34,6 @@ type Tree struct {
 	SampleN    int
 }
 
-// lineOf returns the deepest inline source function and line for a
-// location id.
-func (p *Profile) lineOf(locID uint64) (Function, int64, bool) {
-	for i := range p.Locations {
-		if p.Locations[i].ID == locID {
-			if len(p.Locations[i].Lines) == 0 {
-				return Function{}, 0, false
-			}
-			line := p.Locations[i].Lines[0]
-			for j := range p.Functions {
-				if p.Functions[j].ID == line.FunctionID {
-					return p.Functions[j], line.Line, true
-				}
-			}
-			return Function{}, line.Line, true
-		}
-	}
-	return Function{}, 0, false
-}
-
-// inlineChain resolves every line of a location (the innermost frame
-// first, matching pprof's inline expansion) with its source line.
-func (p *Profile) inlineChain(locID uint64) []resolvedLine {
-	for i := range p.Locations {
-		if p.Locations[i].ID != locID {
-			continue
-		}
-		out := make([]resolvedLine, 0, len(p.Locations[i].Lines))
-		for _, l := range p.Locations[i].Lines {
-			rl := resolvedLine{Line: l.Line}
-			for j := range p.Functions {
-				if p.Functions[j].ID == l.FunctionID {
-					rl.Fn = p.Functions[j]
-					break
-				}
-			}
-			out = append(out, rl)
-		}
-		return out
-	}
-	return nil
-}
-
 type resolvedLine struct {
 	Fn   Function
 	Line int64
@@ -116,6 +73,8 @@ func BuildTree(p *Profile, sampleType string) *Tree {
 		SampleN:    len(p.Samples),
 	}
 	root := t.Root
+	locations := resolveLocations(p)
+	childIndexes := make(map[*TreeNode]map[string]*TreeNode)
 	for si := range p.Samples {
 		s := &p.Samples[si]
 		var v int64
@@ -126,35 +85,52 @@ func BuildTree(p *Profile, sampleType string) *Tree {
 			continue
 		}
 		t.Total += v
-		// leaf-first -> root-first path, collapsing consecutive recursion
-		var path []uint64
-		prev := uint64(0)
-		for li := len(s.Locations) - 1; li >= 0; li-- {
-			id := s.Locations[li]
-			if id == 0 || id == prev {
-				continue
-			}
-			prev = id
-			path = append(path, id)
-		}
+		// Visit root-first directly, collapsing consecutive recursion.
 		node := root
 		node.Value += v
-		for _, locID := range path {
-			fn, line, _ := p.lineOf(locID)
+		prev := uint64(0)
+		for li := len(s.Locations) - 1; li >= 0; li-- {
+			locID := s.Locations[li]
+			if locID == 0 || locID == prev {
+				continue
+			}
+			prev = locID
+			var fn Function
+			var line int64
+			if chain := locations[locID]; len(chain) > 0 {
+				fn, line = chain[0].Fn, chain[0].Line
+			}
 			frameName := fn.Name
 			if frameName == "" {
 				frameName = "@" + strconv.FormatUint(locID, 10)
 			}
+			// Short chains dominate real stacks; only high-fanout nodes need
+			// a child map. This avoids quadratic sibling scans without a map
+			// entry for every edge of a deep profile.
+			index := childIndexes[node]
 			var child *TreeNode
-			for _, c := range node.Children {
-				if c.Name == frameName {
-					child = c
-					break
+			if index != nil {
+				child = index[frameName]
+			} else {
+				for _, c := range node.Children {
+					if c.Name == frameName {
+						child = c
+						break
+					}
 				}
 			}
 			if child == nil {
 				child = &TreeNode{Name: frameName, File: fn.Filename, FuncID: locID}
 				node.Children = append(node.Children, child)
+				if index != nil {
+					index[frameName] = child
+				} else if len(node.Children) == 8 {
+					index = make(map[string]*TreeNode, len(node.Children))
+					for _, c := range node.Children {
+						index[c.Name] = c
+					}
+					childIndexes[node] = index
+				}
 			}
 			if line > 0 {
 				child.Line = line
@@ -170,12 +146,17 @@ func BuildTree(p *Profile, sampleType string) *Tree {
 
 // sortTree orders children by value descending (ties by name), recursively.
 func sortTree(n *TreeNode) {
-	sort.SliceStable(n.Children, func(i, j int) bool {
-		if n.Children[i].Value != n.Children[j].Value {
-			return n.Children[i].Value > n.Children[j].Value
-		}
-		return n.Children[i].Name < n.Children[j].Name
-	})
+	if len(n.Children) == 0 {
+		return
+	}
+	if len(n.Children) > 1 {
+		sort.SliceStable(n.Children, func(i, j int) bool {
+			if n.Children[i].Value != n.Children[j].Value {
+				return n.Children[i].Value > n.Children[j].Value
+			}
+			return n.Children[i].Name < n.Children[j].Name
+		})
+	}
 	for _, c := range n.Children {
 		sortTree(c)
 	}
@@ -196,6 +177,7 @@ type TopEntry struct {
 // innermost function). column is "flat" or "cum".
 func Top(p *Profile, sampleType, column string) []TopEntry {
 	idx := sampleIndexOf(p, sampleType)
+	locations := resolveLocations(p)
 	m := map[string]*TopEntry{}
 	for si := range p.Samples {
 		s := &p.Samples[si]
@@ -208,7 +190,7 @@ func Top(p *Profile, sampleType, column string) []TopEntry {
 		}
 		seen := map[string]bool{}
 		for li, locID := range s.Locations { // leaf first
-			chain := p.inlineChain(locID)
+			chain := locations[locID]
 			for ci, rl := range chain {
 				name := rl.Fn.Name
 				if name == "" {
@@ -272,6 +254,7 @@ type FuncSource struct {
 // frames occupy (once per sample per line).
 func AnnotateLines(p *Profile, fileName, funcName, sampleType string) map[int]SourceLineValue {
 	idx := sampleIndexOf(p, sampleType)
+	locations := resolveLocations(p)
 	flat, cum := map[int]int64{}, map[int]int64{}
 	for si := range p.Samples {
 		s := &p.Samples[si]
@@ -284,7 +267,7 @@ func AnnotateLines(p *Profile, fileName, funcName, sampleType string) map[int]So
 		}
 		seenLine := map[int]bool{}
 		for li, locID := range s.Locations { // leaf first
-			chain := p.inlineChain(locID)
+			chain := locations[locID]
 			for ci, rl := range chain {
 				if rl.Fn.Name != funcName {
 					continue

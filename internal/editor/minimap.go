@@ -13,6 +13,7 @@ type minimapBlock struct {
 }
 
 type minimapKey struct {
+	tabSize  int
 	revision uint64
 	language string
 	palette  Palette

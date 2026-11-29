@@ -36,6 +36,17 @@ func IsImageName(name string) bool {
 	return imageExts[strings.ToLower(name[i:])]
 }
 
+// maxImagePixels bounds decoded storage independently of compressed file size.
+// A small PNG can otherwise expand to several gigabytes before display.
+const maxImagePixels = 32 << 20
+
+func checkImageSize(w, h int) error {
+	if w <= 0 || h <= 0 || int64(w)*int64(h) > maxImagePixels {
+		return fmt.Errorf("image: dimensions %dx%d exceed the %d pixel limit", w, h, maxImagePixels)
+	}
+	return nil
+}
+
 // DecodeImage decodes PNG/JPEG/GIF/BMP bytes (BMP by the hand-rolled
 // decoder below; everything else through image.Decode).
 func DecodeImage(data []byte) (image.Image, error) {
@@ -45,6 +56,13 @@ func DecodeImage(data []byte) (image.Image, error) {
 	// BMP magic "BM" — the stdlib has no BMP decoder.
 	if data[0] == 'B' && data[1] == 'M' {
 		return decodeBMP(data)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if err := checkImageSize(cfg.Width, cfg.Height); err != nil {
+		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -88,6 +106,9 @@ func decodeBMP(data []byte) (image.Image, error) {
 	// DIB header: size distinguishes BITMAPCOREHEADER (12) from the
 	// Windows BITMAPINFOHEADER+ family (>= 40).
 	hdrSize := uint32(readLE32(data, 14))
+	if hdrSize != 12 && (hdrSize < 40 || uint64(hdrSize)+14 > uint64(len(data))) {
+		return nil, errors.New("bmp: invalid DIB header")
+	}
 	var w, h int32
 	var bpp uint16
 	var paletteOff int
@@ -120,18 +141,21 @@ func decodeBMP(data []byte) (image.Image, error) {
 	if w <= 0 || h <= 0 || w > 1<<17 || h > 1<<17 {
 		return nil, errors.New("bmp: bad dimensions")
 	}
+	if err := checkImageSize(int(w), int(h)); err != nil {
+		return nil, err
+	}
+	if bpp <= 8 && (paletteCount <= 0 || paletteCount > 1<<bpp) {
+		return nil, errors.New("bmp: invalid palette size")
+	}
 	switch bpp {
 	case 1, 4, 8, 24, 32:
 	default:
 		return nil, fmt.Errorf("bmp: %d bpp not supported", bpp)
 	}
 
-	// Row stride: 4-byte aligned (the stride in the header is trusted only
-	// when it is at least the minimal aligned width).
+	// Uncompressed rows are 4-byte aligned. biSizeImage is the total pixel
+	// array size, not a row stride (many encoders set it to zero).
 	stride := (int(w)*int(bpp) + 31) / 32 * 4
-	if declared := int(readLE32(data, 34)); hdrSize >= 40 && declared >= stride {
-		stride = declared
-	}
 	if int64(off)+int64(stride)*int64(h) > int64(len(data)) {
 		return nil, errors.New("bmp: truncated pixel data")
 	}

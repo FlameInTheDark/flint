@@ -274,7 +274,9 @@ func TestEditorFrameSoak(t *testing.T) {
 		t.Fatalf("atlas tiles grew %d -> %d over %d frames", atlas0, atlas1, frames)
 	}
 	perFrame := elapsed / frames
-	if perFrame > 500*time.Millisecond {
+	// Instrumented software rasterization is not a frame-time benchmark.
+	// Keep the leak/atlas assertions above active in race builds.
+	if !raceDetectorEnabled && perFrame > 500*time.Millisecond {
 		t.Fatalf("frame cost exploded: %v per frame", perFrame)
 	}
 	t.Logf("soak: %d frames in %v (%.1f fps, %.1fms/frame), heap %.1f->%.1fMB, atlas %d->%d",

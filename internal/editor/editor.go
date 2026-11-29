@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -35,45 +34,6 @@ func (m Metrics) VisibleLines(viewportH float32) int {
 		n = 1
 	}
 	return n
-}
-
-// FindState is the workspace's in-file search state.
-type FindState struct {
-	Query   string
-	Matches [][2]int // buffer byte ranges
-	Current int      // index into Matches (-1 = none)
-}
-
-// FindMatches returns all case-insensitive substring matches of query in
-// text, as byte ranges.
-func FindMatches(text, query string) [][2]int {
-	if query == "" {
-		return nil
-	}
-	lower := strings.ToLower(text)
-	q := strings.ToLower(query)
-	var out [][2]int
-	for i := 0; i+len(q) <= len(lower); {
-		if at := strings.Index(lower[i:], q); at >= 0 {
-			start := i + at
-			out = append(out, [2]int{start, start + len(q)})
-			i = start + len(q)
-		} else {
-			break
-		}
-	}
-	return out
-}
-
-// MatchesOnLine clips matches to line [lineStart, lineEnd).
-func (f *FindState) MatchesOnLine(lineStart, lineEnd int) [][2]int {
-	var out [][2]int
-	for _, m := range f.Matches {
-		if m[1] > lineStart && m[0] < lineEnd {
-			out = append(out, m)
-		}
-	}
-	return out
 }
 
 // PaneConfig configures RenderPane. All callbacks run inside a workspace
@@ -1359,7 +1319,7 @@ func renderRail(cfg railConfig) gpui.Element {
 		cfg.seek(int(target))
 	}
 
-	cacheKey := minimapKey{revision: buf.Revision, language: buf.LanguageOf(), palette: paletteOf(t), dim: t.Dim,
+	cacheKey := minimapKey{tabSize: TabSize(), revision: buf.Revision, language: buf.LanguageOf(), palette: paletteOf(t), dim: t.Dim,
 		scale: (MinimapWidth - 8) / max(float32(buf.MaxLineCols()), 40)}
 
 	minimap := elements.NewDiv().

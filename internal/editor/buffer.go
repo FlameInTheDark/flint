@@ -4,7 +4,6 @@
 package editor
 
 import (
-	"bytes"
 	"image"
 	"os"
 	"sort"
@@ -29,24 +28,14 @@ const (
 	KindDiff BufferKind = 3
 )
 
-// maxHexBytes caps how much of a binary file the hex view loads (a full
-// multi-GB dump is neither useful nor safe; the view notes the cut).
-const maxHexBytes = 16 << 20
-
-// maxImageBytes caps the encoded image size the viewer will decode (a
-// 200MB "image" is usually a decompression bomb).
-const maxImageBytes = 96 << 20
-
 // Buffer is an editable text buffer. Offsets are byte offsets into the
 // whole text; Cursor/Anchor delimit the selection (equal = no selection).
 //
 // The text is stored as lines plus a lineStarts index, so every offset
-// mapping is O(1)/O(log n) and no operation ever joins or re-splits the
-// whole document: rendering a 12,000-line file costs the same as a 20-line
-// one (the pane is virtualized, and per-frame work no longer scales with
-// the buffer size - the previous implementation scanned/joined the entire
-// text per visible row and per keystroke, collapsing the frame rate on
-// large files).
+// mapping is O(1)/O(log n) and edits only re-split affected lines:
+// the code pane virtualizes visible rows. Edits still shift trailing line
+// offsets, and syntax/fold caches may scan the document after a revision;
+// steady-state rendering does not join the text per visible row.
 type Buffer struct {
 	// Revision changes whenever the text is edited, including undo and redo.
 	Revision uint64
@@ -70,8 +59,9 @@ type Buffer struct {
 	// without touching the text system. Maintained by setLines/apply.
 	lineCols []int
 	// maxCols is the widest line's display column count (max of lineCols).
-	maxCols int
-	minimap minimapCache
+	maxCols     int
+	colsTabSize int // tab size used to build lineCols
+	minimap     minimapCache
 
 	// hlStates caches the per-line highlight start states (see
 	// LineStates): raw strings and block comments span lines, so each
@@ -163,48 +153,6 @@ func NewBuffer(path, name, content string) *Buffer {
 	return b
 }
 
-// OpenBuffer loads a file from disk: text files open as editable code
-// buffers; supported images (png/jpg/jpeg/gif/bmp) open in the image
-// viewer; anything else binary (a NUL byte in the first 8KB, like every
-// editor's heuristic) opens as a read-only hex dump — huge binaries as
-// text were the app-killer.
-func OpenBuffer(path string) (*Buffer, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	name := baseName(path)
-	switch {
-	case IsImageName(name) && len(data) <= maxImageBytes:
-		if img, imgErr := DecodeImage(data); imgErr == nil {
-			b := NewBuffer(path, name, "")
-			b.Kind = KindImage
-			b.Image = img
-			return b, nil
-		}
-	case isBinaryData(data):
-		b := NewBuffer(path, name, "")
-		b.Kind = KindHex
-		b.Data = data
-		if len(b.Data) > maxHexBytes {
-			b.Data = b.Data[:maxHexBytes]
-			b.DataTruncated = true
-		}
-		return b, nil
-	}
-	return NewBuffer(path, name, string(data)), nil
-}
-
-// isBinaryData applies the editor-standard heuristic: a NUL byte in the
-// first 8KB means binary.
-func isBinaryData(data []byte) bool {
-	probe := data
-	if len(probe) > 8192 {
-		probe = probe[:8192]
-	}
-	return bytes.IndexByte(probe, 0) >= 0
-}
-
 // HexRowCount returns the hex view's row count (16 bytes per row).
 func (b *Buffer) HexRowCount() int { return (len(b.Data) + 15) / 16 }
 
@@ -254,6 +202,7 @@ func (b *Buffer) setLines(lines []string) {
 	}
 	b.total = off
 	b.maxCols = maxCols
+	b.colsTabSize = TabSize()
 }
 
 // Text returns the whole buffer text (joins; used by save and tests).
@@ -288,6 +237,7 @@ func (b *Buffer) LineStart(i int) int {
 
 // LineCols returns line i's width in display columns (tabs = TabSize spaces).
 func (b *Buffer) LineCols(i int) int {
+	b.ensureLineCols()
 	if i < 0 || i >= len(b.lineCols) {
 		return 0
 	}
@@ -296,7 +246,10 @@ func (b *Buffer) LineCols(i int) int {
 
 // MaxLineCols returns the widest line's display column count (O(1); the
 // per-line widths are maintained incrementally by edits).
-func (b *Buffer) MaxLineCols() int { return b.maxCols }
+func (b *Buffer) MaxLineCols() int {
+	b.ensureLineCols()
+	return b.maxCols
+}
 
 // LineStates returns the highlight context each line starts in (index i is
 // line i; states[0] is always StateNormal). Raw strings (`...`), block
@@ -917,6 +870,7 @@ func (b *Buffer) Undo() bool {
 		return false
 	}
 	op := b.undo[len(b.undo)-1]
+	b.undo[len(b.undo)-1] = Op{} // release text retained by unused stack slots
 	b.undo = b.undo[:len(b.undo)-1]
 	b.apply(op.Start, op.End, op.Before)
 	b.redo = append(b.redo, op)
@@ -933,6 +887,7 @@ func (b *Buffer) Redo() bool {
 		return false
 	}
 	op := b.redo[len(b.redo)-1]
+	b.redo[len(b.redo)-1] = Op{}
 	b.redo = b.redo[:len(b.redo)-1]
 	s := op.Start
 	e := op.Start + len(op.Before)
@@ -987,8 +942,8 @@ func linesEqual(a, c []string) bool {
 }
 
 // apply replaces [s,e) with text, fixing cursor/anchor. Only the affected
-// lines are re-split; the offset index is rebuilt without joining the
-// document (O(document lines), not O(document bytes)).
+// lines are re-split and line tables are spliced in place. Only offsets
+// after the edit need shifting (O(tail lines), without document-sized allocations).
 func (b *Buffer) apply(s, e int, text string) {
 	b.Revision++
 	s = b.clampOff(s)
@@ -1067,31 +1022,7 @@ func (b *Buffer) apply(s, e int, text string) {
 	}
 	middle := strings.Split(prefix+text+suffix, "\n")
 
-	// Splice the display-column widths together with the lines: the
-	// horizontal scrollbar needs the widest line without re-measuring
-	// the whole document on every keystroke. When the old maximum came
-	// from the replaced span (and shrank), rescan all lines.
-	rescanMax := false
-	for i := si; i <= ei && i < len(b.lineCols); i++ {
-		if b.lineCols[i] >= b.maxCols {
-			rescanMax = true
-			break
-		}
-	}
-
-	next := make([]string, 0, len(b.Lines)-(ei-si+1)+len(middle))
-	nextCols := make([]int, 0, len(next))
-	next = append(next, b.Lines[:si]...)
-	nextCols = append(nextCols, b.lineCols[:si]...)
-	for _, l := range middle {
-		next = append(next, l)
-		nextCols = append(nextCols, DisplayCols(l))
-	}
-	if ei+1 <= len(b.Lines) {
-		next = append(next, b.Lines[ei+1:]...)
-		nextCols = append(nextCols, b.lineCols[ei+1:]...)
-	}
-	b.setLinesFromParts(next, nextCols, rescanMax)
+	b.spliceLines(si, ei+1, middle)
 
 	// Reposition cursor/anchor: endpoints inside the replaced range move
 	// to s; endpoints after shift by the delta.
@@ -1213,40 +1144,6 @@ func DisplayLine(s string) string {
 		}
 	}
 	return sb.String()
-}
-
-// setLinesFromParts installs lines with precomputed widths (the apply fast
-// path avoids re-measuring unchanged lines).
-func (b *Buffer) setLinesFromParts(lines []string, cols []int, rescanMax bool) {
-	b.Lines = lines
-	b.lineCols = cols
-	b.lineStarts = make([]int, len(lines))
-	off := 0
-	maxCols := 0
-	if rescanMax {
-		for i, line := range lines {
-			b.lineStarts[i] = off
-			off += len(line) + 1
-			c := DisplayCols(line)
-			b.lineCols[i] = c
-			if c > maxCols {
-				maxCols = c
-			}
-		}
-	} else {
-		for i, line := range lines {
-			b.lineStarts[i] = off
-			off += len(line) + 1
-			if cols[i] > maxCols {
-				maxCols = cols[i]
-			}
-		}
-	}
-	if len(lines) > 0 {
-		off -= 1 // no newline after the last line
-	}
-	b.total = off
-	b.maxCols = maxCols
 }
 
 // wordRange expands off to the surrounding word ([start, end) byte range)
