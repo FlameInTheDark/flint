@@ -85,6 +85,22 @@ go work init . ../go-gpui
 
 Flint ignores workspace files. Set `GOWORK=off` to build against the published dependency, as CI does.
 
+## Windows application icon
+
+The application icon lives in [`internal/ui/assets/appicon.svg`](internal/ui/assets/appicon.svg). It is used in two places:
+
+- **Title bar** — `internal/ui/appicon.go` renders the artwork precisely (per-shape path rasterization with per-pixel linear-gradient evaluation, because the gpui `Svg` element drops linear gradients with more than two stops) and `renderTitleBar` places `ui.AppIcon(20)` next to the window title.
+- **Windows executable** — `winres/winres.json` feeds [go-winres](https://github.com/tc-hib/go-winres), which generates `rsrc_windows_<arch>.syso` object files that the Go linker embeds into `flint.exe` (icon group with 16–256 px sizes, version info and a per-monitor-v2 DPI manifest). The CI workflow runs `go-winres make` before each Windows build and stamps the release tag into the version resource; the generated `.syso` files are not committed.
+
+The pre-rasterized PNG sizes (`internal/ui/assets/icons/flint_*.png`) and `flint.ico` are generated from the SVG renderer; regenerate them after artwork changes with:
+
+```sh
+FLINT_APPICON_OUT=internal/ui/assets/icons go test ./internal/ui -run TestAppIconSizesRender
+python3 scripts/build_ico.py internal/ui/assets/icons  # assemble flint.ico (needs Pillow)
+```
+
+`go-winres` was chosen over [akavel/rsrc](https://github.com/akavel/rsrc) because it accepts plain PNGs, keeps icon + version + manifest in one JSON, and actively supports amd64/386/arm64; `rsrc` is low-maintenance since 2021 and only consumes `.ico` files (the committed `flint.ico` would work with it too, via `rsrc -ico flint.ico -o rsrc_windows_amd64.syso`).
+
 ## Release process
 
 Successful pushes to `main`, including merges, use semantic-release and [Conventional Commits](https://www.conventionalcommits.org/) to decide whether to tag and publish a release. The first release needs a release-triggering commit, such as `feat: launch Flint`.

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="gA" gradientUnits="userSpaceOnUse" x1="150" y1="120" x2="600" y2="650">
+      <stop offset="0.1" stop-color="#B948F2"/>
+      <stop offset="0.75" stop-color="#2F4BFF"/>
+    </linearGradient>
+    <linearGradient id="gB" gradientUnits="userSpaceOnUse" x1="980" y1="122" x2="1020" y2="640">
+      <stop offset="0" stop-color="#1FE3FF"/>
+      <stop offset="0.55" stop-color="#2A9CFF"/>
+      <stop offset="1" stop-color="#2A5BFF"/>
+    </linearGradient>
+    <linearGradient id="gC" gradientUnits="userSpaceOnUse" x1="1121" y1="894" x2="640" y2="640">
+      <stop offset="0" stop-color="#55F8B0"/>
+      <stop offset="0.6" stop-color="#2AB09A"/>
+      <stop offset="1" stop-color="#1485B8"/>
+    </linearGradient>
+    <linearGradient id="gD" gradientUnits="userSpaceOnUse" x1="116" y1="885" x2="560" y2="1000">
+      <stop offset="0" stop-color="#3F50F6"/>
+      <stop offset="0.7" stop-color="#2A27A8"/>
+      <stop offset="1" stop-color="#2A27A8"/>
+    </linearGradient>
+  </defs>
+  <!-- background shards -->
+  <polygon points="268,688 116,885 247,1110 630,978 480,900" fill="url(#gD)"/>
+  <polygon points="1062,583 1121,894 719,1116 553,1005 930,645" fill="url(#gC)"/>
+  <polygon points="367,122 872,175 900,300 560,600 268,688 119,510" fill="url(#gA)"/>
+  <polygon points="962,122 1161,526 930,645 800,400 730,258" fill="url(#gB)"/>
+  <!-- slanted plate -->
+  <polygon points="378,257 1006,257 872,977 200,977" fill="#0B0C10"/>
+  <!-- F and cursor bar -->
+  <polygon points="471,368 874,368 849,469 578,469 560,557 826,557 734,659 540,659 518,769 359,888" fill="#EDEDF3"/>
+  <rect x="549" y="846" width="259" height="47" fill="#EDEDF3"/>
+</svg>

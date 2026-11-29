@@ -1866,8 +1866,7 @@ func renderTitleBar(ws *Workspace, t ui.Theme, w *gpui.Window) gpui.Element {
                         }
                 }).
                 Child(elements.NewDiv().W(ui.Px(8))).
-                Child(elements.NewDiv().W(ui.Px(20)).H(ui.Px(20)).Rounded(ui.AbsPx(5)).Flex().ItemsCenter().JustifyCenter().BgColor(t.Accent.Alpha(0.22)).
-                        TextSize(ui.AbsPx(12)).Child(elements.NewText("G").WithTextColor(t.Accent))).
+                Child(ui.AppIcon(20)).
                 Child(elements.NewDiv().W(ui.Px(8))).
                 Child(elements.NewDiv().TextSize(ui.AbsPx(12)).Child(elements.NewText(ws.Title).WithTextColor(t.Text.Alpha(0.9)))).
                 Child(elements.NewDiv().FlexGrow(1)).
