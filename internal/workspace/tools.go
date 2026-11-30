@@ -182,8 +182,8 @@ func (ws *Workspace) selectLeftTool(kind string, update updateFn, w *gpui.Window
 func (ws *Workspace) toggleTodos(update updateFn, w *gpui.Window) {
         ws.ShowTodos = !ws.ShowTodos
         if ws.ShowTodos {
-                ws.ShowDebug, ws.ShowTerminal, ws.ShowProblems, ws.ShowGoOutput = false, false, false, false
-                ws.ShowVulns, ws.ShowProfile = false, false
+                ws.hideBottomDocks()
+                ws.ShowTodos = true
                 if ws.tools.todoScroll == nil {
                         ws.tools.todoScroll = elements.NewScrollHandle()
                 }

@@ -368,7 +368,8 @@ func (ws *Workspace) ApplyConfig(cfg config.Config) {
         ws.Cfg = cfg
         ws.theme = ui.ThemeByName(cfg.Appearance.Theme)
         ws.ShowTree = cfg.General.ShowTree
-        if cfg.General.ShowTerminal && ws.Term != nil && !ws.ShowDebug && !ws.ShowTodos && !ws.ShowVulns && !ws.ShowProfile {
+        if cfg.General.ShowTerminal && ws.Term != nil && !ws.ShowDebug && !ws.ShowTodos && !ws.ShowVulns && !ws.ShowProfile &&
+                !ws.ShowGitLog && !ws.ShowProblems && !ws.ShowGoOutput {
                 ws.ShowTerminal = true
         }
         ws.ShowLineNumbers = cfg.General.ShowLineNumbers
@@ -1072,14 +1073,27 @@ func (ws *Workspace) ToggleTermMaximize() {
 // IsTermMaximized reports the dock's maximized state (scene introspection).
 func (ws *Workspace) IsTermMaximized() bool { return ws.TermMaximized }
 
+// hideBottomDocks turns every bottom tool-window flag off. The bottom of
+// the window has a single dock placeholder, so exactly one panel —
+// terminal, Go output, problems, debugger, todos, vulns, profiler, Git
+// Log — can be visible at a time; every toggle hides the others before
+// raising its own flag. Each toggle used to keep its own hand-written
+// sibling list and Git Log was missing from all of them, so Git Log plus
+// any other panel could stack in the placeholder at once.
+func (ws *Workspace) hideBottomDocks() {
+        ws.ShowTerminal = false
+        ws.ShowGoOutput = false
+        ws.ShowProblems = false
+        ws.ShowDebug = false
+        ws.ShowTodos = false
+        ws.ShowVulns = false
+        ws.ShowProfile = false
+        ws.ShowGitLog = false
+}
+
 func (ws *Workspace) ToggleTerminal(w *gpui.Window) {
-        if ws.ShowGoOutput || ws.ShowProblems || ws.ShowDebug || ws.ShowTodos || ws.ShowVulns || ws.ShowProfile {
-                ws.ShowGoOutput = false
-                ws.ShowProblems = false
-                ws.ShowDebug = false
-                ws.ShowTodos = false
-                ws.ShowVulns = false
-                ws.ShowProfile = false
+        if ws.ShowGoOutput || ws.ShowProblems || ws.ShowDebug || ws.ShowTodos || ws.ShowVulns || ws.ShowProfile || ws.ShowGitLog {
+                ws.hideBottomDocks()
                 ws.ShowTerminal = true
         } else {
                 ws.ShowTerminal = !ws.ShowTerminal

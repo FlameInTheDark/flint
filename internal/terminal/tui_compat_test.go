@@ -306,3 +306,57 @@ func TestVimStartupGridClean(t *testing.T) {
 	}
 	tr.Write([]byte(":q!\r"))
 }
+
+// TestSGRColonSubparameters pins ITU T.416 colon sub-parameter parsing:
+// "4:0" clears the underline (modern lipgloss/charm TUIs like OpenCode
+// style with "4:1" and unstyle with "4:0" — gluing the sub-parameter
+// into the main value parsed "4:0" as SGR 40 and left the underline stuck
+// on, painting a full-width underline under every following row), "4:3"
+// selects a styled underline, and "38:5:n" colors through the colon form.
+func TestSGRColonSubparameters(t *testing.T) {
+	e := newEmu(40, 6, 500)
+	// underline on (standard), then a colon-off — text after must be plain
+	feed(t, e, "\x1b[4mtitle\x1b[4:0mplain")
+	row, _ := e.absoluteRow(0)
+	if row[0].at&attrUnderline == 0 {
+		t.Fatalf("4m did not set underline")
+	}
+	for i := 5; i < 10; i++ {
+		if row[i].at&attrUnderline != 0 {
+			t.Fatalf("4:0 did not clear underline at col %d (attrs=%v)", i, row[i].at)
+		}
+		if row[i].bg != (vtColor{}) {
+			t.Fatalf("4:0 set a background color (col %d)", i)
+		}
+	}
+	// a colon-styled underline keeps the underline on
+	e2 := newEmu(40, 6, 500)
+	feed(t, e2, "\x1b[4:3mcurly\x1b[4:0mplain")
+	row2, _ := e2.absoluteRow(0)
+	if row2[0].at&attrUnderline == 0 {
+		t.Fatalf("4:3 did not set underline")
+	}
+	if row2[5].at&attrUnderline != 0 {
+		t.Fatalf("4:0 after 4:3 did not clear underline")
+	}
+	// colon extended colors
+	e3 := newEmu(40, 6, 500)
+	feed(t, e3, "\x1b[38:5:196mR\x1b[0m")
+	row3, _ := e3.absoluteRow(0)
+	if row3[0].fg.idx != 196 {
+		t.Fatalf("38:5:196 foreground not applied: got %+v", row3[0].fg)
+	}
+	e4 := newEmu(40, 6, 500)
+	feed(t, e4, "\x1b[48:2:10:20:30mB\x1b[0m")
+	row4, _ := e4.absoluteRow(0)
+	if !row4[0].bg.rgb || row4[0].bg.r != 10 || row4[0].bg.g != 20 || row4[0].bg.b != 30 {
+		t.Fatalf("48:2:r:g:b background not applied: got %+v", row4[0].bg)
+	}
+	// the value after a colon color is a new main parameter (SGR 1 bold)
+	e5 := newEmu(40, 6, 500)
+	feed(t, e5, "\x1b[38:5:196;1mX\x1b[0m")
+	row5, _ := e5.absoluteRow(0)
+	if row5[0].fg.idx != 196 || row5[0].at&attrBold == 0 {
+		t.Fatalf("bold after colon color lost: fg=%+v attrs=%v", row5[0].fg, row5[0].at)
+	}
+}
