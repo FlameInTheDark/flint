@@ -74,6 +74,13 @@ type PaneConfig struct {
         // ShowMinimap toggles the minimap rail right of the code (the upstream editor's
         // minimap; the settings panel switches it).
         ShowMinimap bool
+        // ShowIndentGuides paints the thin vertical guide lines at each
+        // indentation level (Xcode/VSCode-style indent guides). Guides only
+        // occupy leading-whitespace cells: a guide is drawn at a tab stop
+        // only when the row's first glyph starts further right, so the line
+        // never touches a character. Blank lines inside a block keep their
+        // guides via the nearest code line below.
+        ShowIndentGuides bool
         // FontSizePx overrides the glyph size (0 = the window default). The
         // workspace passes the settings panel's font size here; the metrics
         // (CharAdvance, LineHeight) are measured at the same size so cursor
@@ -429,6 +436,30 @@ func RenderPane(cfg PaneConfig) gpui.Element {
         rowOf := make(map[int]int, len(rows))
         for i, line := range rows {
                 rowOf[line] = i
+        }
+
+        // Indent guides: per visible row, the display column of the line's
+        // first glyph (tabs expanded). Blank lines inherit the nearest
+        // non-blank line below (else 0) so the guides run through the empty
+        // lines inside a block. The painter draws a guide only at tab stops
+        // strictly inside that whitespace run, so no guide line ever touches
+        // a character on the row it marks.
+        guideUnit := TabSize()
+        if guideUnit < 1 {
+                guideUnit = 4
+        }
+        guideIndent := make([]int, len(rows))
+        if cfg.ShowIndentGuides {
+                below := 0
+                for r := len(rows) - 1; r >= 0; r-- {
+                        cols, blank := indentDisplayCols(buf.Line(rows[r]))
+                        if blank {
+                                guideIndent[r] = below
+                        } else {
+                                guideIndent[r] = cols
+                                below = cols
+                        }
+                }
         }
 
         // Local helpers operating through the update callback.
@@ -845,6 +876,8 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                         Absolute().Left(ui.Px(0)).Top(ui.Px(-frac * lineH)).
                         Flex().FlexCol()
         }
+        var firstRowElement gpui.Element
+        var rowEls []gpui.Element
         for rowIdx, i := range rows {
                 lineText := buf.Line(i)
                 lineStart := buf.LineStart(i)
@@ -910,6 +943,9 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                 runs = OverlaySpans(runs, spans, t.SelectionBackground(), t.MatchBackground())
                 textEl := elements.NewText(l.display).WithRuns(runs)
                 l.element = textEl
+                if rowIdx == 0 {
+        firstRowElement = textEl
+                }
 
                 textLeft := -scrollX
                 if text.IsRTL(l.display) {
@@ -967,10 +1003,27 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                 }
                 l.row = row
                 lines[rowIdx] = l
+                rowEls = append(rowEls, row)
+        }
+        // The indent guides ride the rows' wrapper so the fractional scroll
+        // slide keeps them glued to the code lines (one canvas per frame paints
+        // every visible guide segment; paint callbacks do not inherit the pane
+        // overflow clip, so the quads clip themselves to the code column).
+        //
+        // The canvas mounts BEFORE the row elements: the frame is one painter's
+        // sequence in tree order, so the guide quads land under the glyphs.
+        // Quads are placed only at tab stops strictly inside the row's leading
+        // whitespace run, so no segment ever sits beside or across ink — every
+        // quad lies on space/tab cells with only whitespace around it.
+        if cfg.ShowIndentGuides && firstRowElement != nil && len(rows) > 0 {
+                guides := paintIndentGuides(firstRowElement, guideIndent, guideUnit, lineH, m.CharAdvance, codeW, t.Surface1)
+                rowEls = append([]gpui.Element{guides}, rowEls...)
+        }
+        for _, el := range rowEls {
                 if codeRows != nil {
-                        codeRows = codeRows.Child(row)
+                        codeRows = codeRows.Child(el)
                 } else {
-                        code = code.Child(row)
+                        code = code.Child(el)
                 }
         }
         if codeRows != nil {

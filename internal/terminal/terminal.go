@@ -92,6 +92,17 @@ type Terminal struct {
 	// (spawn error / exit notice): the next notice replaces it instead of
 	// piling up one row per retry — a failing shell must not flood the pane.
 	pendingNotice bool
+
+	// theme colors + pixel size for terminal queries (OSC 10/11, CSI 14 t);
+	// the pane keeps them in sync with the live theme and grid geometry.
+	fgR, fgG, fgB uint8
+	bgR, bgG, bgB uint8
+	pxW, pxH      int
+	// mouse button currently held (drag reporting); -1 = none.
+	mouseBtn int
+	// focusSent deduplicates focus reports (the pane calls SetFocusState
+	// on every render).
+	focusSent bool
 }
 
 // New creates a terminal in dir. The shell spawns on the first render
@@ -224,6 +235,9 @@ func (t *Terminal) ensureLocked(force bool) {
 		maxHist = 5000
 	}
 	t.emu = newEmu(t.cols, t.rows, maxHist)
+	t.emu.fgR, t.emu.fgG, t.emu.fgB = t.fgR, t.fgG, t.fgB
+	t.emu.bgR, t.emu.bgG, t.emu.bgB = t.bgR, t.bgG, t.bgB
+	t.emu.pxW, t.emu.pxH = t.pxW, t.pxH
 	go t.readLoop(s)
 	go t.waitLoop(s)
 }
@@ -437,6 +451,162 @@ func (t *Terminal) Interrupt() {
 	t.Write([]byte{0x03})
 }
 
+// MouseAction describes one forwarded mouse event kind.
+type MouseAction int
+
+const (
+	MousePress MouseAction = iota
+	MouseRelease
+	MouseMotion
+	MouseWheelUp
+	MouseWheelDown
+)
+
+// SetColors syncs the theme's default foreground/background for OSC 10/11
+// queries (the pane calls it on every render; the session may not have
+// started yet, so the values survive respawns).
+func (t *Terminal) SetColors(fgR, fgG, fgB, bgR, bgG, bgB uint8) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fgR, t.fgG, t.fgB = fgR, fgG, fgB
+	t.bgR, t.bgG, t.bgB = bgR, bgG, bgB
+	if t.emu != nil {
+		t.emu.fgR, t.emu.fgG, t.emu.fgB = fgR, fgG, fgB
+		t.emu.bgR, t.emu.bgG, t.emu.bgB = bgR, bgG, bgB
+	}
+}
+
+// SetPixels syncs the grid's pixel size for the CSI 14 t query.
+func (t *Terminal) SetPixels(w, h int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	t.pxW, t.pxH = w, h
+	if t.emu != nil {
+		t.emu.pxW, t.emu.pxH = w, h
+	}
+}
+
+// MouseTracking reports whether the foreground program enabled any mouse
+// reporting mode (the pane forwards events instead of text selection).
+func (t *Terminal) MouseTracking() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.emu != nil && (t.emu.mousePress || t.emu.mouseDrag || t.emu.mouseAny)
+}
+
+// AltActive reports whether the alternate screen is in use (wheel events
+// are forwarded to full-screen apps instead of scrolling the scrollback).
+func (t *Terminal) AltActive() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.emu != nil && t.emu.altActive
+}
+
+// SendMouse encodes and writes one mouse event the way the enabled xterm
+// reporting modes expect (SGR 1006 when set, X10 otherwise). col/row are
+// 1-based grid coordinates; btn is 0=left, 1=middle, 2=right.
+func (t *Terminal) SendMouse(action MouseAction, col, row, btn int) {
+	t.mu.Lock()
+	e := t.emu
+	if e == nil {
+		t.mu.Unlock()
+		return
+	}
+	col, row = clamp1(col), clamp1(row)
+	var seq string
+	switch action {
+	case MousePress:
+		if !e.mousePress {
+			t.mu.Unlock()
+			return
+		}
+		t.mouseBtn = btn
+		if e.mouseSGR {
+			seq = fmt.Sprintf("\x1b[<%d;%d;%dM", btn, col, row)
+		} else {
+			seq = fmt.Sprintf("\x1b[M%c%c%c", byte(32+btn), byte(32+col), byte(32+row))
+		}
+	case MouseRelease:
+		if !e.mousePress {
+			t.mu.Unlock()
+			return
+		}
+		t.mouseBtn = -1
+		if e.mouseSGR {
+			seq = fmt.Sprintf("\x1b[<%d;%d;%dm", btn, col, row)
+		} else {
+			// X10 reports releases as button 3 (no release button known).
+			seq = fmt.Sprintf("\x1b[M%c%c%c", byte(35), byte(32+col), byte(32+row))
+		}
+	case MouseMotion:
+		// 1003 reports all motion, 1002 only while a button is held.
+		// xterm encodes plain (no-button) motion with button bits 3.
+		switch {
+		case e.mouseDrag && t.mouseBtn >= 0:
+			btn = t.mouseBtn
+		case e.mouseAny:
+			if t.mouseBtn >= 0 {
+				btn = t.mouseBtn
+			} else {
+				btn = 3
+			}
+		default:
+			t.mu.Unlock()
+			return
+		}
+		if e.mouseSGR {
+			seq = fmt.Sprintf("\x1b[<%d;%d;%dM", btn|32, col, row)
+		} else {
+			seq = fmt.Sprintf("\x1b[M%c%c%c", byte(32+btn|32), byte(32+col), byte(32+row))
+		}
+	case MouseWheelUp, MouseWheelDown:
+		// Wheel is forwarded whenever the app reports anything at all
+		// (htop scrolls with the wheel; no dedicated mode is tracked).
+		b := 64
+		if action == MouseWheelDown {
+			b = 65
+		}
+		if e.mouseSGR {
+			seq = fmt.Sprintf("\x1b[<%d;%d;%dM", b, col, row)
+		} else {
+			seq = fmt.Sprintf("\x1b[M%c%c%c", byte(32+b), byte(32+col), byte(32+row))
+		}
+	}
+	t.mu.Unlock()
+	t.Write([]byte(seq))
+}
+
+func clamp1(v int) int {
+	if v < 1 {
+		return 1
+	}
+	if v > 1023 {
+		return 1023
+	}
+	return v
+}
+
+// SetFocusState forwards focus in/out to the program (DECSET 1004 focus
+// reporting; apps like neovim dim the UI on blur). Called every render;
+// only the transition writes bytes.
+func (t *Terminal) SetFocusState(on bool) {
+	t.mu.Lock()
+	changed := on != t.focusSent
+	t.focusSent = on
+	report := changed && t.emu != nil && t.emu.focusMode
+	t.mu.Unlock()
+	if report {
+		if on {
+			t.Write([]byte("\x1b[I"))
+		} else {
+			t.Write([]byte("\x1b[O"))
+		}
+	}
+}
+
 // Clear empties the scrollback and the screen (the upstream editor's terminal clear).
 func (t *Terminal) Clear() {
 	t.mu.Lock()
@@ -535,6 +705,8 @@ type Snapshot struct {
 	// Cursor position in absolute rows (hidden when CursorVisible false).
 	CursorRow, CursorCol int
 	CursorVisible        bool
+	// CursorShape from DECSCUSR: 2 block, 4 underline, 6 bar (0 = block).
+	CursorShape int
 	// Alive reports a live shell session.
 	Alive bool
 	// Title / scroll state for the pane chrome.
@@ -565,6 +737,7 @@ func (t *Terminal) Snapshot() Snapshot {
 	}
 	snap.TotalRows = total
 	snap.CursorVisible = t.emu.cursorVisible
+	snap.CursorShape = t.emu.cursorShape
 	snap.CursorCol = t.emu.cur.curX
 	if t.emu.altActive {
 		snap.CursorRow = t.emu.cur.curY

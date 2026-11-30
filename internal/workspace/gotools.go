@@ -12,9 +12,7 @@ import (
 	"github.com/FlameInTheDark/flint/internal/gotools"
 	"github.com/FlameInTheDark/flint/internal/ui"
 	"github.com/FlameInTheDark/go-gpui/elements"
-	"github.com/FlameInTheDark/go-gpui/geometry"
 	"github.com/FlameInTheDark/go-gpui/gpui"
-	"github.com/FlameInTheDark/go-gpui/platform"
 	"github.com/FlameInTheDark/go-gpui/style"
 )
 
@@ -255,18 +253,13 @@ func renderGoOutput(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) 
 		w.Focus(ws.FocusEditor)
 		w.Refresh()
 	}).Child(elements.NewText("×").WithTextColor(t.Dim)))
-	body := elements.NewDiv().ID(elements.ButtonID("go-output-list")).Flex().FlexCol().Flex1().MinW_0().OverflowYScroll().TrackScroll(h).Px(ui.DefPx(12)).Py(ui.DefPx(6)).TextSize(ui.AbsPx(12)).
-		OnScroll(func(ev platform.ScrollEvent, w *gpui.Window) {
-			dy := ev.Delta.PixelDelta(geometry.Px(20)).Y.AsF32()
-			if dy != 0 {
-				update(func(s *Workspace) { s.goOutputFollow = false })
-				h.StopAutoscroll()
-				h.ScrollTopBy(-dy)
-				ws.goOutputTop = max(0, ws.goOutputTop-dy)
-				w.StopPropagation()
-				w.Refresh()
-			}
-		})
+	// Horizontal segment: long compiler lines widen the content column and
+	// pan instead of clipping; any user scroll cancels the tail-follow.
+	body := debugHList("go-output-list", h, func() {
+		update(func(s *Workspace) { s.goOutputFollow = false })
+		h.StopAutoscroll()
+	}, &ws.goOutputTop, &ws.goOutputLeft, w)
+	body.outer.Px(ui.DefPx(12)).Py(ui.DefPx(6))
 	lines := strings.Split(strings.ReplaceAll(snap.Output, "\r\n", "\n"), "\n")
 	if len(lines) > 1000 {
 		lines = lines[len(lines)-1000:]
@@ -285,7 +278,7 @@ func renderGoOutput(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) 
 				w.Refresh()
 			})
 		}
-		body = body.Child(row.Child(ui.MonoText(line, textColor)))
+		body.addRow(row.Child(ui.MonoText(line, textColor)), measureMonoWidth(w, line), 0)
 	}
 	panel := elements.NewDiv().ID(elements.ButtonID("go-output-panel")).Flex().FlexCol().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).BgColor(t.EditorBg).BorderT_1().BorderColor(t.Surface1).
 		// Shared dock resize strip: dragging the top edge re-anchors
@@ -294,7 +287,7 @@ func renderGoOutput(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) 
 			update(func(s *Workspace) { s.SetTermHeight(y) })
 			w.Refresh()
 		})).
-		Child(header).Child(body)
+		Child(header).Child(body.element(t))
 	if snap.Spec.Interactive && snap.Running {
 		input := ui.RenderInput(ui.InputConfig{
 			State: &ws.goInput, Theme: t, Placeholder: "Program input…", Focus: ws.FocusGoInput,

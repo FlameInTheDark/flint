@@ -1,5 +1,10 @@
 package terminal
 
+import (
+	"fmt"
+	"strings"
+)
+
 // EncodeKey converts a keystroke into the byte sequence a real terminal
 // sends to the shell (xterm encoding; DECCKM-aware for the cursor keys).
 // An empty result means "nothing to send" (unhandled modifier combo).
@@ -10,8 +15,10 @@ package terminal
 // line discipline delivers SIGINT to the foreground process.
 func (t *Terminal) EncodeKey(key, keyChar string, ctrl, alt, shift bool) []byte {
 	// Ctrl+letter / punctuation → the matching control byte (the layout
-	// xterm uses; digits 2-8 follow xterm's ctrl+<digit> map).
-	if ctrl && !alt {
+	// xterm uses; digits 2-8 follow xterm's ctrl+<digit> map). Navigation
+	// and function keys are exempt: ctrl+arrow is a modified nav key
+	// (encoded below), not a control byte.
+	if ctrl && !alt && !specialKeyNames[key] {
 		if b, ok := ctrlKeyBytes[key]; ok {
 			return b
 		}
@@ -25,12 +32,41 @@ func (t *Terminal) EncodeKey(key, keyChar string, ctrl, alt, shift bool) []byte 
 		return b
 	}
 
-	// Special keys (named by the keymap, no KeyChar).
+	// Special keys (named by the keymap, no KeyChar). Navigation keys
+	// carry modifier bits the way xterm encodes them: CSI 1;{m}{final}
+	// for the A-D/H/F family, CSI {n};{m}~ for the tilde family, where
+	// m = 1 + shift(1) + alt(2) + ctrl(4). Full-screen apps (htop,
+	// neovim, bubbletea) bind ctrl/alt arrows and shifted nav keys.
+	//
+	// mod returns the xterm modifier value; 1 (none) omits the parameter.
+	mod := 1
+	if shift {
+		mod += 1
+	}
+	if alt {
+		mod += 2
+	}
+	if ctrl {
+		mod += 4
+	}
+	// modd encodes a tilde-family sequence with the modifier parameter;
+	// with no modifiers the parameter is omitted entirely.
+	modd := func(s string) []byte {
+		if mod == 1 {
+			return []byte(strings.Replace(s, ";%d", "", 1))
+		}
+		return []byte(fmt.Sprintf(s, mod))
+	}
+
 	switch key {
 	case "enter":
 		return prefix([]byte("\r"))
 	case "backspace":
-		return prefix([]byte{0x7f})
+		if alt {
+			// alt+backspace: ESC DEL (xterm sends ESC 0x7f… alt alone)
+			return []byte{0x1b, 0x7f}
+		}
+		return []byte{0x7f}
 	case "tab":
 		if shift {
 			return prefix([]byte("\x1b[Z"))
@@ -38,50 +74,67 @@ func (t *Terminal) EncodeKey(key, keyChar string, ctrl, alt, shift bool) []byte 
 		return prefix([]byte("\t"))
 	case "escape":
 		return prefix([]byte{0x1b})
-	case "up":
-		return t.cursorKey(alt, 'A')
-	case "down":
-		return t.cursorKey(alt, 'B')
-	case "right":
-		return t.cursorKey(alt, 'C')
-	case "left":
-		return t.cursorKey(alt, 'D')
-	case "home":
-		return prefix([]byte("\x1b[H"))
-	case "end":
-		return prefix([]byte("\x1b[F"))
+	case "up", "down", "right", "left":
+		final := map[string]byte{"up": 'A', "down": 'B', "right": 'C', "left": 'D'}[key]
+		if mod == 1 {
+			return t.cursorKey(alt, final)
+		}
+		// modified arrows always use the CSI form (DECCKM applies only
+		// to the unmodified arrows, like xterm).
+		return modd(fmt.Sprintf("\x1b[1;%%d%c", final))
+	case "home", "end":
+		final := byte('H')
+		if key == "end" {
+			final = 'F'
+		}
+		if mod == 1 {
+			return prefix([]byte{'\x1b', '[', final})
+		}
+		return modd(fmt.Sprintf("\x1b[1;%%d%c", final))
 	case "pageup":
-		return prefix([]byte("\x1b[5~"))
+		if mod == 1 {
+			return prefix([]byte("\x1b[5~"))
+		}
+		return modd("\x1b[5;%d~")
 	case "pagedown":
-		return prefix([]byte("\x1b[6~"))
+		if mod == 1 {
+			return prefix([]byte("\x1b[6~"))
+		}
+		return modd("\x1b[6;%d~")
 	case "delete":
-		return prefix([]byte("\x1b[3~"))
+		if mod == 1 {
+			return prefix([]byte("\x1b[3~"))
+		}
+		return modd("\x1b[3;%d~")
 	case "insert":
-		return prefix([]byte("\x1b[2~"))
-	case "f1":
-		return prefix([]byte("\x1bOP"))
-	case "f2":
-		return prefix([]byte("\x1bOQ"))
-	case "f3":
-		return prefix([]byte("\x1bOR"))
-	case "f4":
-		return prefix([]byte("\x1bOS"))
+		if mod == 1 {
+			return prefix([]byte("\x1b[2~"))
+		}
+		return modd("\x1b[2;%d~")
+	case "f1", "f2", "f3", "f4":
+		// unmodified F1-F4 use the SS3 form; modified use CSI 1;{m}{P..S}
+		if mod == 1 {
+			ss3 := map[string]byte{"f1": 'P', "f2": 'Q', "f3": 'R', "f4": 'S'}[key]
+			return prefix([]byte{'\x1b', 'O', ss3})
+		}
+		final := map[string]byte{"f1": 'P', "f2": 'Q', "f3": 'R', "f4": 'S'}[key]
+		return modd(fmt.Sprintf("\x1b[1;%%d%c", final))
 	case "f5":
-		return prefix([]byte("\x1b[15~"))
+		return modd("\x1b[15;%d~")
 	case "f6":
-		return prefix([]byte("\x1b[17~"))
+		return modd("\x1b[17;%d~")
 	case "f7":
-		return prefix([]byte("\x1b[18~"))
+		return modd("\x1b[18;%d~")
 	case "f8":
-		return prefix([]byte("\x1b[19~"))
+		return modd("\x1b[19;%d~")
 	case "f9":
-		return prefix([]byte("\x1b[20~"))
+		return modd("\x1b[20;%d~")
 	case "f10":
-		return prefix([]byte("\x1b[21~"))
+		return modd("\x1b[21;%d~")
 	case "f11":
-		return prefix([]byte("\x1b[23~"))
+		return modd("\x1b[23;%d~")
 	case "f12":
-		return prefix([]byte("\x1b[24~"))
+		return modd("\x1b[24;%d~")
 	}
 
 	// Printable characters: UTF-8 bytes (with Shift the platform already
@@ -90,6 +143,16 @@ func (t *Terminal) EncodeKey(key, keyChar string, ctrl, alt, shift bool) []byte 
 		return prefix([]byte(keyChar))
 	}
 	return nil
+}
+
+// specialKeyNames marks the keys that support xterm modifier encoding
+// (ctrl/alt/shift + nav/F keys); ctrl+<these> must not become control bytes.
+var specialKeyNames = map[string]bool{
+	"up": true, "down": true, "right": true, "left": true,
+	"home": true, "end": true, "pageup": true, "pagedown": true,
+	"insert": true, "delete": true,
+	"f1": true, "f2": true, "f3": true, "f4": true, "f5": true, "f6": true,
+	"f7": true, "f8": true, "f9": true, "f10": true, "f11": true, "f12": true,
 }
 
 // ctrlKeyBytes is the control-byte table: ctrl+<key> → byte.

@@ -35,8 +35,12 @@ type diffResult struct {
 }
 
 type diffTab struct {
-	root   string
-	entry  toolEntry
+	root  string
+	entry toolEntry
+	// commit/parent are set for commit-history diffs (both sides are git
+	// objects; the working tree is not involved). "" for status diffs.
+	commit string
+	parent string
 	result diffResult
 	cancel context.CancelFunc
 	top    float32 // first visible row, with fractional wheel input accumulated
@@ -273,7 +277,12 @@ func renderGitDiff(ws *Workspace, b *editor.Buffer, t ui.Theme, update updateFn)
 		return elements.NewDiv()
 	}
 	left, right := "Index", "Working Tree"
-	if d.entry.staged {
+	if d.commit != "" {
+		left, right = "Parent", "Commit"
+		if d.entry.staged {
+			left, right = "HEAD", "Index"
+		}
+	} else if d.entry.staged {
 		left, right = "HEAD", "Index"
 	}
 	const headerHeight = 32

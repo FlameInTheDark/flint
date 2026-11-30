@@ -134,6 +134,19 @@ func runGitChange(ctx context.Context, root, operation, value string) error {
 		if err != nil {
 			return err
 		}
+	case "pull":
+		// Fast-forward only: the log view's pull never creates surprise
+		// merge commits; diverged branches surface the conflict instead.
+		args = []string{"pull", "--ff-only"}
+	case "checkout":
+		// value: a local branch name or a remote "origin/branch" (creates
+		// a tracking local branch, the IntelliJ double-checkout behavior).
+		if strings.HasPrefix(value, "origin/") {
+			name := strings.TrimPrefix(value, "origin/")
+			args = []string{"checkout", "-b", name, value}
+		} else {
+			args = []string{"checkout", value}
+		}
 	default:
 		return fmt.Errorf("unknown Git action: %s", operation)
 	}

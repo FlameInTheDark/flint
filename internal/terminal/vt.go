@@ -74,6 +74,23 @@ type vtEmu struct {
 	title          string
 	cwd            string // OSC 7 report
 
+	// mouse reporting (DECSET 1000/1002/1003/1006), focus reporting (1004)
+	// and synchronized output (2026): apps enable them, the pane forwards
+	// events only when the corresponding mode is on.
+	mousePress  bool // 1000: report press/release
+	mouseDrag   bool // 1002: report motion while a button is held
+	mouseAny    bool // 1003: report all motion
+	mouseSGR    bool // 1006: SGR-encoded (CSI < b ; x ; y M/m)
+	focusMode   bool // 1004: report focus in/out
+	syncOutput  bool // 2026: apps batch updates; no functional effect here
+	cursorShape int  // DECSCUSR: 0/2 block, 4 underline, 6 bar
+
+	// colors/pixels reported by OSC 10/11 and CSI 14 t queries: the pane
+	// keeps them in sync with the theme and the grid geometry.
+	fgR, fgG, fgB uint8
+	bgR, bgG, bgB uint8
+	pxW, pxH      int
+
 	// current SGR state, applied to cells as they are placed
 	fg    vtColor
 	bg    vtColor
@@ -85,6 +102,7 @@ type vtEmu struct {
 	paramBuf int
 	paramAny bool
 	private  byte
+	inter    byte // CSI intermediate byte (" " DECSCUSR, "$" DECRQM)
 	osc      []byte
 	utf8     []byte
 
@@ -107,6 +125,10 @@ const (
 // newEmu creates an emulator with the given grid size.
 func newEmu(cols, rows, maxHistory int) *vtEmu {
 	e := &vtEmu{maxHistory: maxHistory, cursorVisible: true, autowrap: true}
+	// Dark-theme defaults for OSC 10/11 replies; the pane overrides them
+	// with the live theme colors (SetColors).
+	e.fgR, e.fgG, e.fgB = 0xd5, 0xd5, 0xd5
+	e.bgR, e.bgG, e.bgB = 0x1e, 0x1e, 0x1e
 	e.resize(cols, rows)
 	e.cur = &e.prim
 	e.resetScreen(&e.prim)
@@ -267,6 +289,7 @@ func (e *vtEmu) Feed(b []byte) {
 		case stOsc:
 			if c == 0x07 { // BEL terminator
 				e.oscEnd()
+				e.state = stGround
 			} else if c == 0x1b {
 				e.state = stOscEsc
 			} else {
@@ -300,6 +323,7 @@ func (e *vtEmu) ground(c byte) {
 	case c == 0x1b:
 		e.state = stEsc
 		e.private = 0
+		e.inter = 0
 		e.params = e.params[:0]
 		e.paramBuf, e.paramAny = 0, false
 	case c < 0x20:
@@ -388,6 +412,7 @@ func (e *vtEmu) escDispatch(c byte, i *int, b []byte) {
 	case ']':
 		e.state = stOsc
 		e.osc = e.osc[:0]
+		e.inter = 0
 	case 'P', '^', '_', 'X': // DCS PM APC SOS: consume until ST
 		e.state = stConsumeUntilST
 	case '7': // DECSC save cursor
@@ -434,7 +459,10 @@ func (e *vtEmu) csiByte(c byte) {
 		e.params = append(e.params, e.paramValue())
 		e.paramBuf, e.paramAny = 0, false
 	case c == ':' || c == '$' || c == '"' || c == '\'' || c == ' ' || c == '!':
-		// sub-parameter / intermediates: remembered only for SGR colon form (ignored)
+		// intermediate byte (" " DECSCUSR, "$" DECRQM): the first one wins
+		if e.inter == 0 {
+			e.inter = c
+		}
 	case c == '?':
 		e.private = '?'
 	case c == '>':
@@ -562,6 +590,30 @@ func (e *vtEmu) csiDispatch(final byte) {
 			}
 			e.replies = append(e.replies, []byte(fmt.Sprintf("\x1b[%d;%dR", y, cur.curX+1))...)
 		}
+	case 'p': // DECRQM (CSI ? Ps $ p): report mode state
+		if e.private == '?' && e.inter == '$' {
+			m, v := e.p(0, 0), 0 // 0 = unrecognized
+			if m != 0 {
+				v = e.modeValue(m)
+			}
+			e.replies = append(e.replies, []byte(fmt.Sprintf("\x1b[?%d;%d$y", m, v))...)
+		}
+	case 'q': // DECSCUSR (CSI Ps SP q) / XTVERSION (CSI > q)
+		switch {
+		case e.inter == ' ':
+			switch e.p(0, 1) {
+			case 0, 1, 2:
+				e.cursorShape = 2 // block (blinking variants render steady)
+			case 3, 4:
+				e.cursorShape = 4 // underline
+			case 5, 6:
+				e.cursorShape = 6 // bar
+			}
+		case e.private == '>':
+			// XTVERSION: honest identity — apps pick safe fallbacks for
+			// terminals they do not know.
+			e.replies = append(e.replies, "\x1bP>|flint vt100;go-gpui\x1b\\"...)
+		}
 	case 'c': // DA
 		if e.private == '>' {
 			e.replies = append(e.replies, "\x1b[>0;0;0c"...)
@@ -573,7 +625,20 @@ func (e *vtEmu) csiDispatch(final byte) {
 	case 'u': // restore cursor
 		cur.curX, cur.curY = cur.savedX, cur.savedY
 		e.pendingWrap = false
-	case 't': // window manipulation: ignored
+	case 't': // window manipulation: report size queries
+		switch e.p(0, 0) {
+		case 18: // text area size in cells
+			e.replies = append(e.replies, []byte(fmt.Sprintf("\x1b[8;%d;%dt", e.rows, e.cols))...)
+		case 14: // text area size in pixels
+			w, h := e.pxW, e.pxH
+			if w <= 0 {
+				w = e.cols * 8
+			}
+			if h <= 0 {
+				h = e.rows * 16
+			}
+			e.replies = append(e.replies, []byte(fmt.Sprintf("\x1b[4;%d;%dt", h, w))...)
+		}
 	}
 }
 
@@ -641,8 +706,58 @@ func (e *vtEmu) setModes(params []int, private, on bool) {
 			}
 		case 2004:
 			e.bracketedPaste = on
+		case 1000, 1001, 1005: // mouse press/release (1001/1005 legacy encodings: tracked as 1000)
+			e.mousePress = on
+		case 1002:
+			e.mouseDrag = on
+		case 1003:
+			e.mouseAny = on
+		case 1004:
+			e.focusMode = on
+		case 1006:
+			e.mouseSGR = on
+		case 2026:
+			e.syncOutput = on
 		}
 	}
+}
+
+// modeValue answers DECRQM: 1 set, 2 reset, 0 unrecognized.
+func (e *vtEmu) modeValue(m int) int {
+	switch m {
+	case 1:
+		return b2v(e.appCursor)
+	case 6:
+		return b2v(e.originMode)
+	case 7:
+		return b2v(e.autowrap)
+	case 25:
+		return b2v(e.cursorVisible)
+	case 47, 1047, 1049:
+		return b2v(e.altActive)
+	case 1000:
+		return b2v(e.mousePress)
+	case 1002:
+		return b2v(e.mouseDrag)
+	case 1003:
+		return b2v(e.mouseAny)
+	case 1004:
+		return b2v(e.focusMode)
+	case 1006:
+		return b2v(e.mouseSGR)
+	case 2004:
+		return b2v(e.bracketedPaste)
+	case 2026:
+		return b2v(e.syncOutput)
+	}
+	return 0
+}
+
+func b2v(on bool) int {
+	if on {
+		return 1
+	}
+	return 2
 }
 
 // switchScreen toggles between primary and alternate. The alternate screen
@@ -670,6 +785,10 @@ func (e *vtEmu) fullReset() {
 	e.originMode = false
 	e.appCursor = false
 	e.bracketedPaste = false
+	e.mousePress, e.mouseDrag, e.mouseAny, e.mouseSGR = false, false, false, false
+	e.focusMode = false
+	e.syncOutput = false
+	e.cursorShape = 0
 	e.resetScreen(&e.prim)
 	e.resetScreen(&e.alt)
 	e.pendingWrap = false
@@ -965,6 +1084,19 @@ func (e *vtEmu) oscEnd() {
 		// Shell integration cwd report: file://host/path → path.
 		if p, ok := oscFileURL(body); ok {
 			e.cwd = p
+		}
+	case "10", "11":
+		// Foreground/background color query — every modern TUI (vim,
+		// bubbletea/charm apps) probes these at startup. Reply ST-terminated
+		// with the theme colors the pane keeps in sync.
+		if body == "?" {
+			if code == "10" {
+				e.replies = append(e.replies, []byte(fmt.Sprintf("\x1b]10;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\",
+					e.fgR, e.fgR, e.fgG, e.fgG, e.fgB, e.fgB))...)
+			} else {
+				e.replies = append(e.replies, []byte(fmt.Sprintf("\x1b]11;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\",
+					e.bgR, e.bgR, e.bgG, e.bgG, e.bgB, e.bgB))...)
+			}
 		}
 	}
 }

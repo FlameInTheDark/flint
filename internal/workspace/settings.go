@@ -284,6 +284,13 @@ func editorSettingsRows(ws *Workspace, t ui.Theme, update updateFn) *elements.Di
 			cfg.Editor.DisableAutoClosePairs = !on
 			s.ApplyConfig(cfg)
 		})))
+
+	body = body.Child(row(t, "Indent Guides", "Draw the vertical indentation lines under each nesting level",
+		toggle(t, "settings-indentguides", ws.Cfg.Editor.IndentGuidesEnabled(), update, func(s *Workspace, on bool) {
+			cfg := s.Cfg
+			cfg.Editor.DisableIndentGuides = !on
+			s.ApplyConfig(cfg)
+		})))
 	return body
 }
 

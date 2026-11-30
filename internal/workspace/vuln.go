@@ -400,6 +400,9 @@ func renderVulns(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) gpu
 	// Body list: horizontal pan like the debug variables view — long
 	// package paths and stack symbols widen the content column and
 	// wheel/shift-wheel pans across them instead of clipping inside rows.
+	if v.scroll == nil {
+		v.scroll = elements.NewScrollHandle()
+	}
 	list := debugHList("vuln-list", v.scroll, nil, &v.top, &v.left, w)
 	switch v.status {
 	case "loading":
@@ -429,7 +432,7 @@ func renderVulns(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) gpu
 			update(func(s *Workspace) { s.SetTermHeight(y) })
 			win.Refresh()
 		})).
-		Child(header).Child(list.plain())
+		Child(header).Child(list.element(t))
 }
 
 // renderVulnLoader is the scanning state's body: a centered loader block

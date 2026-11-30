@@ -44,6 +44,12 @@ type PaneConfig struct {
 	// OnTerminalToggle hides the dock (header close button, Ctrl+`).
 	OnTerminalToggle func()
 
+	// Maximized reports the terminal dock filling the whole window (the
+	// IntelliJ-style tool-window maximize; the header button toggles it).
+	Maximized bool
+	// OnMaximize toggles the dock's maximized state.
+	OnMaximize func()
+
 	// FontSizePx overrides the glyph size (0 = the window default); the
 	// workspace passes the settings panel's font size (the editor and the
 	// terminal stay in lockstep).
@@ -110,6 +116,14 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 	// Direct model calls — no entity update, no notify (the reader
 	// goroutine's OnOutput drives redraws; render itself is already a frame).
 	cfg.Term.EnsureStarted(cols, rows)
+	// Terminal queries ride the live theme + grid geometry (OSC 10/11
+	// color probes, CSI 14 t pixel size); focus reports go out on focus
+	// transitions when the program enabled DECSET 1004.
+	fg, bg := t.Text.ToRgb(), t.EditorBg.ToRgb()
+	cfg.Term.SetColors(uint8(fg.R*255), uint8(fg.G*255), uint8(fg.B*255),
+		uint8(bg.R*255), uint8(bg.G*255), uint8(bg.B*255))
+	cfg.Term.SetPixels(int(bodyW), int(bodyH))
+	cfg.Term.SetFocusState(cfg.Focused)
 
 	total := cfg.Term.RowTotal()
 	first := cfg.Term.EffectiveScroll(total, rows)
@@ -167,6 +181,28 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 		return first + row, col, true
 	}
 
+	// screenRowOff maps absolute rows to the program's screen rows:
+	// on the primary screen the grid shows history + screen while the
+	// program only knows its own screen rows (the last `rows`).
+	screenRowOff := 0
+	if !cfg.Term.AltActive() && total > rows {
+		screenRowOff = total - rows
+	}
+	// gridCell converts a window position into the program's 1-based
+	// (column, screen row) coordinates for mouse event reporting.
+	gridCell := func(pos geometry.Point[geometry.Pixels], w *gpui.Window) (int, int, bool) {
+		hb, ok := w.ListenerHitbox()
+		if !ok || nRows == 0 {
+			return 0, 0, false
+		}
+		origin := hb.Bounds.Origin
+		h := hb.Bounds.Size.Height.AsF32()
+		rowsTop := h - float32(nRows)*lineH
+		srow := int((pos.Y.AsF32()-origin.Y.AsF32()-rowsTop)/lineH) + screenRowOff
+		col := int((pos.X.AsF32() - origin.X.AsF32() - termPadLeft) / adv)
+		return col, srow, true
+	}
+
 	// ---- body -------------------------------------------------------------
 	body := elements.NewDiv().
 		ID(elements.ButtonID("terminal-body")).
@@ -177,7 +213,7 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 			termKey(cfg, ev, w)
 		}).
 		OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
-			if ev.Button != platform.ButtonLeft {
+			if ev.Button != platform.ButtonLeft && ev.Button != platform.ButtonMiddle && ev.Button != platform.ButtonRight {
 				return
 			}
 			// Clicking the dock focuses the terminal (the upstream editor focuses the pane
@@ -186,6 +222,15 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 			w.Focus(cfg.Focus)
 			if hb, ok := w.ListenerHitbox(); ok {
 				w.CapturePointer(hb.ID)
+			}
+			// Full-screen programs that enabled mouse reporting get the
+			// event instead of a text selection (htop menus, tmux panes…).
+			if cfg.Term.MouseTracking() {
+				if col, srow, ok := gridCell(ev.Position, w); ok {
+					cfg.Term.SendMouse(MousePress, col+1, srow+1, mouseBtnIndex(ev.Button))
+				}
+				w.Refresh()
+				return
 			}
 			if row, col, ok := mapSelPos(ev.Position, w); ok {
 				switch ev.ClickCount {
@@ -200,6 +245,13 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 			w.Refresh()
 		}).
 		OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
+			if cfg.Term.MouseTracking() {
+				// any-motion reports all movement; drag mode only while held
+				if col, srow, ok := gridCell(ev.Position, w); ok {
+					cfg.Term.SendMouse(MouseMotion, col+1, srow+1, 0)
+				}
+				return
+			}
 			if !ev.Dragging() {
 				return
 			}
@@ -209,22 +261,52 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 			}
 		}).
 		OnMouseUp(func(ev platform.MouseUpEvent, w *gpui.Window) {
+			if cfg.Term.MouseTracking() {
+				if col, srow, ok := gridCell(ev.Position, w); ok {
+					cfg.Term.SendMouse(MouseRelease, col+1, srow+1, mouseBtnIndex(ev.Button))
+				}
+			}
 			w.ReleasePointer()
 		}).
 		OnScroll(func(ev platform.ScrollEvent, w *gpui.Window) {
 			// Wheel down is a negative platform delta; negate into the
 			// terminal's first-visible-row scroll position.
 			delta := -ev.Delta.PixelDelta(geometry.Px(lineH)).Y.AsF32() / lineH
-			if delta != 0 {
-				cfg.Update(func(term *Terminal) { term.ScrollLines(int(delta), total, rows) })
-				w.Refresh()
+			if delta == 0 {
+				return
 			}
+			// Full-screen programs get the wheel as button events (SGR or
+			// X10, the encodings they asked for); on the primary screen
+			// the wheel scrolls the scrollback as usual.
+			if cfg.Term.MouseTracking() || cfg.Term.AltActive() {
+				if col, srow, ok := gridCell(ev.Position, w); ok {
+					act := MouseWheelDown
+					if delta > 0 {
+						act = MouseWheelUp
+					}
+					steps := 1
+					if d := int(delta); d > 1 {
+						steps = d
+					}
+					if d := -int(delta); d > 1 {
+						steps = d
+					}
+					for s := 0; s < steps && s < 6; s++ {
+						cfg.Term.SendMouse(act, col+1, srow+1, 0)
+					}
+					w.Refresh()
+				}
+				return
+			}
+			cfg.Update(func(term *Terminal) { term.ScrollLines(int(delta), total, rows) })
+			w.Refresh()
 		})
 	body = body.Child(rowsEl)
 
 	// The cursor: a block over the cursor cell while the pane is focused,
 	// a hollow box when it is not (the upstream editor's terminal cursor). The shell's
-	// cursor-addressing decides the cell; hide-and-show comes from DECSET 25.
+	// cursor-addressing decides the cell; hide-and-show comes from DECSET 25,
+	// the shape from DECSCUSR (block / underline / bar).
 	if snap.CursorVisible && snap.CursorRow >= first && snap.CursorRow < first+rows {
 		relRow := snap.CursorRow - first
 		cursorX := float32(snap.CursorCol)*adv + termPadLeft
@@ -232,9 +314,17 @@ func RenderPane(cfg PaneConfig) gpui.Element {
 		// at rowsTop + relRow*lineH, rowsTop = bodyH - rendered rows.
 		cursorY := bodyH - float32(nRows)*lineH + float32(relRow)*lineH + 2
 		if relRow < nRows {
+			wpx, hpx, top := adv, lineH-3, cursorY
+			switch snap.CursorShape {
+			case 4: // underline: a 3px bar on the cell's bottom edge
+				hpx = 3
+				top = cursorY + (lineH - 3) - 3
+			case 6: // bar: a 2px vertical strip
+				wpx = 2
+			}
 			cursorEl := elements.NewDiv().
-				Absolute().Left(ui.Px(cursorX)).Top(ui.Px(cursorY)).
-				W(ui.Px(adv)).H(ui.Px(lineH - 3)).
+				Absolute().Left(ui.Px(cursorX)).Top(ui.Px(top)).
+				W(ui.Px(wpx)).H(ui.Px(hpx)).
 				Occlude().
 				OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) { w.StopPropagation() })
 			if cfg.Focused {
@@ -327,6 +417,19 @@ func selSpan(snap Snapshot, absRow int) (int, int) {
 }
 
 // clampF clamps a float.
+// mouseBtnIndex maps the platform mouse button to the xterm button number
+// (0 left, 1 middle, 2 right).
+func mouseBtnIndex(b platform.MouseButton) int {
+	switch b {
+	case platform.ButtonMiddle:
+		return 1
+	case platform.ButtonRight:
+		return 2
+	default:
+		return 0
+	}
+}
+
 func clampF(v, lo, hi float32) float32 {
 	if v < lo {
 		return lo
@@ -604,6 +707,12 @@ func renderHeader(cfg PaneConfig, t ui.Theme, snap Snapshot) gpui.Element {
 		}).
 		OnMouseUp(func(ev platform.MouseUpEvent, w *gpui.Window) {
 			w.ReleasePointer()
+		}).
+		OnClick(func(ev gpui.ClickEvent, w *gpui.Window) {
+			if ev.Down.ClickCount == 2 && cfg.OnMaximize != nil {
+				cfg.OnMaximize()
+				w.Refresh()
+			}
 		})
 
 	if len(cfg.Tabs) == 0 {
@@ -625,6 +734,16 @@ func renderHeader(cfg PaneConfig, t ui.Theme, snap Snapshot) gpui.Element {
 
 	if !snap.Alive {
 		header = header.Child(elements.NewText("restart").WithTextColor(t.Overlay))
+	}
+	if cfg.OnMaximize != nil {
+		icon, tip := "maximize-2", "Maximize terminal"
+		if cfg.Maximized {
+			icon, tip = "minimize-2", "Restore terminal size"
+		}
+		header = header.Child(headerButton(t, icon, icon, tip, t.Dim, func(w *gpui.Window) {
+			cfg.OnMaximize()
+			w.Refresh()
+		}))
 	}
 	header = header.Child(headerButton(t, "clear", "eraser", "Clear terminal", t.Dim, func(w *gpui.Window) {
 		if cfg.OnClear != nil {

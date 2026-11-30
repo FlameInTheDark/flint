@@ -1107,6 +1107,24 @@ func tabAdvance(cols int) int {
 	return tabStop - cols%tabStop
 }
 
+// indentDisplayCols returns the display column of a line's first glyph
+// (tabs expand to the next tab stop, spaces count one). blank reports a
+// whitespace-only or empty line — indent guides inherit those from the
+// surrounding code lines instead of drawing nothing.
+func indentDisplayCols(s string) (cols int, blank bool) {
+	for _, r := range s {
+		switch r {
+		case '\t':
+			cols += tabAdvance(cols)
+		case ' ':
+			cols++
+		default:
+			return cols, false
+		}
+	}
+	return 0, true
+}
+
 // DisplayCols returns a line's width in display columns: tabs advance to the
 // next tab stop, everything else one column per rune. Editors render tabs
 // as aligned spaces so indentation lines up regardless of how the file was

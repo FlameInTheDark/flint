@@ -61,14 +61,16 @@ type Workspace struct {
         imgDragX, imgDragY float32
 
         // Panels.
-        ShowTree        bool
-        ShowTerminal    bool
-        ShowGoOutput    bool
-        ShowProblems    bool
-        ShowDebug       bool
-        ShowTodos       bool
-        ShowVulns       bool
-        ShowProfile     bool
+        ShowTree     bool
+        ShowTerminal bool
+        ShowGoOutput bool
+        ShowProblems bool
+        ShowDebug    bool
+        ShowTodos    bool
+        ShowVulns    bool
+        ShowProfile  bool
+        // ShowGitLog docks the IntelliJ-style Git Log tool window.
+        ShowGitLog      bool
         ShowLineNumbers bool
         // Term is the ACTIVE terminal (Terms[TermIdx] after normalization);
         // Terms holds the dock's terminals (the upstream editor's terminal tabs).
@@ -79,6 +81,7 @@ type Workspace struct {
         goOutputScroll *elements.ScrollHandle
         goOutputFollow bool
         goOutputTop    float32
+        goOutputLeft   float32
         problemScroll  *elements.ScrollHandle
         problemTop     float32
         goInput        ui.InputState
@@ -100,6 +103,10 @@ type Workspace struct {
         // / effectiveTreeWidth clamp them to what the window can hold.
         TermHeight float32
         TreeWidth  float32
+
+        // TermMaximized expands the terminal dock over the whole editor area
+        // (IntelliJ-style tool-window maximize; the header button toggles it).
+        TermMaximized bool
 
         // treeTextW caches measured project-panel label widths (the rows'
         // definite widths drive the horizontal scroll extent).
@@ -639,13 +646,17 @@ func (ws *Workspace) chromeTop() float32 { return ui.MenuBarHeight + ws.TitleBar
 // small window let the fixed-height dock push the status bar (or the dock
 // itself) out of the window — the clipped-under-the-bottom-line bug.
 func (ws *Workspace) effectiveTermHeight() float32 {
-        h := ws.TermHeight
-        if h <= 0 {
-                h = ui.TerminalHeight
-        }
         winH := float32(ws.WindowSize.Height.AsF32())
         if winH <= 0 {
                 winH = 600
+        }
+        // Maximized: everything between the chrome and the status bar.
+        if ws.TermMaximized {
+                return max(winH-ws.chromeTop()-ui.StatusHeight, ui.TermMinHeight)
+        }
+        h := ws.TermHeight
+        if h <= 0 {
+                h = ui.TerminalHeight
         }
         max := winH - ws.chromeTop() - ui.TabBarHeight - ui.StatusHeight - ui.MinEditorHeight
         return clampF(h, ui.TermMinHeight, max)
@@ -763,7 +774,7 @@ func (ws *Workspace) paneHeight() float32 {
         if ws.Find != nil {
                 h -= ui.FindBarHeight
         }
-        if ws.ShowTerminal || ws.ShowGoOutput || ws.ShowProblems || ws.ShowDebug || ws.ShowTodos || ws.ShowVulns || ws.ShowProfile {
+        if ws.ShowTerminal || ws.ShowGoOutput || ws.ShowProblems || ws.ShowDebug || ws.ShowTodos || ws.ShowVulns || ws.ShowProfile || ws.ShowGitLog {
                 h -= ws.effectiveTermHeight()
         }
         if h < 40 {
@@ -1051,6 +1062,16 @@ func (ws *Workspace) ToggleTree() {
 }
 
 // ToggleTerminal shows/hides the terminal dock.
+// ToggleTermMaximize expands the terminal dock over the whole editor
+// area (and back): the IntelliJ tool-window maximize. The stored
+// TermHeight is untouched — restore brings back the user's size.
+func (ws *Workspace) ToggleTermMaximize() {
+        ws.TermMaximized = !ws.TermMaximized
+}
+
+// IsTermMaximized reports the dock's maximized state (scene introspection).
+func (ws *Workspace) IsTermMaximized() bool { return ws.TermMaximized }
+
 func (ws *Workspace) ToggleTerminal(w *gpui.Window) {
         if ws.ShowGoOutput || ws.ShowProblems || ws.ShowDebug || ws.ShowTodos || ws.ShowVulns || ws.ShowProfile {
                 ws.ShowGoOutput = false
@@ -1470,20 +1491,20 @@ func (ws *Workspace) SetWindowSizeForTest(w, h float32) {
 // tree mutation). Trees without a gen pointer (hand-built in tests) always
 // flatten.
 func (ws *Workspace) treeRowsFor(root *TreeNode) []treeRow {
-	if root.gen == nil {
-		rows := ws.treeRowsCache[:0]
-		flattenVisible(root, 0, &rows)
-		ws.treeRowsCache = rows
-		return rows
-	}
-	gen := root.treeGen()
-	if ws.treeRowsCache == nil || ws.treeRowsSeen != gen {
-		rows := ws.treeRowsCache[:0]
-		flattenVisible(root, 0, &rows)
-		ws.treeRowsCache = rows
-		ws.treeRowsSeen = gen
-	}
-	return ws.treeRowsCache
+        if root.gen == nil {
+                rows := ws.treeRowsCache[:0]
+                flattenVisible(root, 0, &rows)
+                ws.treeRowsCache = rows
+                return rows
+        }
+        gen := root.treeGen()
+        if ws.treeRowsCache == nil || ws.treeRowsSeen != gen {
+                rows := ws.treeRowsCache[:0]
+                flattenVisible(root, 0, &rows)
+                ws.treeRowsCache = rows
+                ws.treeRowsSeen = gen
+        }
+        return ws.treeRowsCache
 }
 
 // expandTreeAsync lists a folder off the UI thread and applies the sorted
@@ -1494,25 +1515,25 @@ func (ws *Workspace) treeRowsFor(root *TreeNode) []treeRow {
 // in between spawns a fresh listing). Headless callers without a
 // dispatcher list inline.
 func (ws *Workspace) expandTreeAsync(node *TreeNode, w *gpui.Window) {
-	if node.Loaded || !node.IsDir {
-		return
-	}
-	path := node.Path
-	if dispatch := ws.dispatch; dispatch != nil {
-		go func() {
-			children := listTreeChildren(path, node)
-			defer func() { _ = recover() }()
-			dispatch(func() {
-				defer func() { _ = recover() }()
-				if node.Expanded && !node.Loaded && node.Path == path {
-					node.Loaded = true
-					node.Children = children
-					node.touch()
-					w.Refresh()
-				}
-			})
-		}()
-		return
-	}
-	node.EnsureLoaded()
+        if node.Loaded || !node.IsDir {
+                return
+        }
+        path := node.Path
+        if dispatch := ws.dispatch; dispatch != nil {
+                go func() {
+                        children := listTreeChildren(path, node)
+                        defer func() { _ = recover() }()
+                        dispatch(func() {
+                                defer func() { _ = recover() }()
+                                if node.Expanded && !node.Loaded && node.Path == path {
+                                        node.Loaded = true
+                                        node.Children = children
+                                        node.touch()
+                                        w.Refresh()
+                                }
+                        })
+                }()
+                return
+        }
+        node.EnsureLoaded()
 }

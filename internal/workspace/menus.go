@@ -118,6 +118,8 @@ func MenuDefs(update updateFn, w *gpui.Window, quit func(), ws *Workspace) []ui.
 					Action: act(func(s *Workspace) { s.toggleVulns() })},
 				{Label: "Toggle Profiler", HasCheck: true, Checked: ws.ShowProfile,
 					Action: act(func(s *Workspace) { s.toggleProfile() })},
+				{Label: "Toggle Git Log", HasCheck: true, Checked: ws.ShowGitLog,
+					Action: act(func(s *Workspace) { s.toggleGitLog(update, w) })},
 			}
 		}},
 		{Title: "Run", Items: func() []ui.MenuItem {

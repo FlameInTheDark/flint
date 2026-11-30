@@ -390,10 +390,19 @@ func (l *debugListEl) addRuns(row *elements.Div, b *runBuilder, indent float32) 
 func (l *debugListEl) element(t ui.Theme) *elements.Div {
 	if l.content != nil {
 		w := l.width
-		if vp := l.handle.ViewportSize().Width.AsF32(); vp > w {
+		// The handle's viewport covers the segment's own horizontal padding
+		// (and the vertical bar's strip once that bar mounts). The floor
+		// must stay inside the VISIBLE content width: right-pinned row
+		// elements (the git stage buttons, debug actions) would otherwise
+		// land past the panel's clip and become unclickable.
+		vp := l.handle.ViewportSize().Width.AsF32()
+		if vh, ch := l.handle.ViewportSize().Height.AsF32(), l.handle.ContentSize().Height.AsF32(); vh > 0 && ch > vh+0.5 {
+			vp -= ui.TreeScrollbarW
+		}
+		if vp > w {
 			w = vp
 		}
-		l.content.W(ui.Px(max(float32(1), w)))
+		l.content.W(ui.Px(max(float32(1), w-16)))
 	}
 	return l.scrollArea(t)
 }
@@ -431,17 +440,91 @@ func (l *debugListEl) scrollArea(t ui.Theme) *elements.Div {
 // tree's minimum).
 const debugScrollbarMinThumb = float32(24)
 
-// scrollbar builds one bar inside its reserved gutter strip (vertical when
-// v is set): the strip is a real flex child — the scroll area's bottom
-// strip or right column — and the interactive track sits inside it with
-// the TreeScrollbarInset breathing room, so the bar paints beside the rows
-// instead of on top of them. The track is a 10px band with a
+// wrapScrollChrome wraps any scroll container with the panel list's gutter
+// chrome: a right column with a vertical bar when the rows overflow
+// vertically, a bottom strip with a horizontal bar when the content is
+// wider than the viewport, and an empty corner cell where both meet. The
+// bars mount as real flex strips beside the rows — never overlaying
+// content — and their geometry mirrors the handle like the debug
+// segments' own chrome (one frame of lag). seek writes through the handle
+// and the caller's persisted offsets so a per-render re-anchor cannot
+// roll a drag back. Callers without horizontal content simply pass a
+// container that never overflows horizontally: the bar stays unmounted.
+func wrapScrollChrome(id string, t ui.Theme, h *elements.ScrollHandle, stored, storedLeft *float32, scrollDiv gpui.Element) gpui.Element {
+	if h == nil {
+		return scrollDiv
+	}
+	vh, ch := h.ViewportSize().Height.AsF32(), h.ContentSize().Height.AsF32()
+	vw, cw := h.ViewportSize().Width.AsF32(), h.ContentSize().Width.AsF32()
+	vbar := vh > 0 && ch > vh+0.5
+	hbar := vw > 0 && cw > vw+0.5
+	main := elements.NewDiv().ID(elements.ButtonID(id + "-scrollarea")).
+		Flex().FlexCol().Flex1().MinH_0().MinW_0().Child(scrollDiv)
+	if hbar {
+		main.Child(listScrollbar(t, id+"-hscroll", false, vw, cw, h.Left().AsF32(), h.MaxLeft().AsF32(), vbar,
+			func(target float32, win *gpui.Window) {
+				h.SetLeft(geometry.Px(target))
+				if storedLeft != nil {
+					*storedLeft = target
+				}
+				win.Refresh()
+			}))
+	}
+	area := elements.NewDiv().ID(elements.ButtonID(id + "-area")).
+		Flex().Flex1().MinH_0().MinW_0().Child(main)
+	if vbar {
+		area.Child(listScrollbar(t, id+"-vscroll", true, vh, ch, h.Top().AsF32(), h.MaxTop().AsF32(), hbar,
+			func(target float32, win *gpui.Window) {
+				h.SetTop(geometry.Px(target))
+				if stored != nil {
+					*stored = target
+				}
+				win.Refresh()
+			}))
+	}
+	return area
+}
+
+// scrollbar builds one bar for this segment: the seek closure writes the
+// handle and the workspace-owned offsets (plus the tail-follow cancel for
+// the output view), everything else is the shared bar builder.
+func (l *debugListEl) scrollbar(t ui.Theme, v bool, viewport, content, offset, maxOffset float32, hbarVisible ...bool) *elements.Div {
+	id := l.id + "-vscroll"
+	if !v {
+		id = l.id + "-hscroll"
+	}
+	return listScrollbar(t, id, v, viewport, content, offset, maxOffset, len(hbarVisible) > 0 && hbarVisible[0],
+		func(target float32, win *gpui.Window) {
+			if v {
+				if l.stored != nil {
+					*l.stored = target
+				}
+				l.handle.SetTop(geometry.Px(target))
+				if l.onScroll != nil {
+					l.onScroll() // a user drag cancels the output's tail-follow
+				}
+			} else {
+				if l.storedLeft != nil {
+					*l.storedLeft = target
+				}
+				l.handle.SetLeft(geometry.Px(target))
+			}
+			win.Refresh()
+		})
+}
+
+// listScrollbar builds one bar inside its reserved gutter strip (vertical
+// when v is set): the strip is a real flex child — the scroll area's
+// bottom strip or right column — and the interactive track sits inside it
+// with the TreeScrollbarInset breathing room, so the bar paints beside the
+// rows instead of on top of them. The track is a 10px band with a
 // viewport/content-sized thumb placed at the scroll offset's ratio.
 // Pressing the track jumps the view to the click, dragging follows the
-// pointer (the tree's scrollbar); both drive the handle AND the
-// workspace-owned stored offset, so the per-render persistScroll re-anchor
-// cannot roll a drag back.
-func (l *debugListEl) scrollbar(t ui.Theme, v bool, viewport, content, offset, maxOffset float32, hbarVisible ...bool) *elements.Div {
+// pointer (the tree's scrollbar); both report through seek, which drives
+// the owning handle (and any workspace-owned offset), so the per-render
+// persistScroll re-anchor cannot roll a drag back. Shared by every panel
+// list (the debug segments and wrapScrollChrome).
+func listScrollbar(t ui.Theme, id string, v bool, viewport, content, offset, maxOffset float32, hbarVisible bool, seek func(target float32, win *gpui.Window)) *elements.Div {
 	trackLen := viewport - 2*ui.TreeScrollbarInset
 	thumbLen := trackLen
 	if content > 0 {
@@ -458,34 +541,15 @@ func (l *debugListEl) scrollbar(t ui.Theme, v bool, viewport, content, offset, m
 	if maxOffset > 0 && travel > 0 {
 		thumbPos = offset / maxOffset * travel
 	}
-	id := l.id + "-vscroll"
-	if !v {
-		id = l.id + "-hscroll"
-	}
 	// seek maps a position along the track onto the scroll offset: the thumb
 	// centers on the pointer (click-to-jump), then follows the drag.
-	seek := func(local float32, w *gpui.Window) {
+	applySeek := func(local float32, w *gpui.Window) {
 		if travel <= 0 {
 			return
 		}
 		ratio := (local - thumbLen/2) / travel
 		ratio = max(float32(0), min(ratio, 1))
-		target := ratio * maxOffset
-		if v {
-			if l.stored != nil {
-				*l.stored = target
-			}
-			l.handle.SetTop(geometry.Px(target))
-			if l.onScroll != nil {
-				l.onScroll() // a user drag cancels the output's tail-follow
-			}
-		} else {
-			if l.storedLeft != nil {
-				*l.storedLeft = target
-			}
-			l.handle.SetLeft(geometry.Px(target))
-		}
-		w.Refresh()
+		seek(ratio*maxOffset, w)
 	}
 	// Pointer position along the bar's axis, relative to the track's origin
 	// (the hitbox bounds give the track's window origin).
@@ -504,7 +568,7 @@ func (l *debugListEl) scrollbar(t ui.Theme, v bool, viewport, content, offset, m
 				return
 			}
 			if hb, ok := w.ListenerHitbox(); ok {
-				seek(local(ev.Position, hb), w)
+				applySeek(local(ev.Position, hb), w)
 				w.CapturePointer(hb.ID)
 			}
 			w.StopPropagation()
@@ -515,7 +579,7 @@ func (l *debugListEl) scrollbar(t ui.Theme, v bool, viewport, content, offset, m
 				return
 			}
 			if hb, ok := w.ListenerHitbox(); ok {
-				seek(local(ev.Position, hb), w)
+				applySeek(local(ev.Position, hb), w)
 			}
 			w.StopPropagation()
 		}).
@@ -529,7 +593,7 @@ func (l *debugListEl) scrollbar(t ui.Theme, v bool, viewport, content, offset, m
 		// interactive track inside it stops above the horizontal strip when
 		// that bar is visible too, keeping the corner cell empty.
 		bottom := ui.Px(ui.TreeScrollbarInset)
-		if len(hbarVisible) > 0 && hbarVisible[0] {
+		if hbarVisible {
 			bottom = ui.Px(ui.TreeScrollbarInset + ui.TreeScrollbarW)
 		}
 		trackBox = track.Absolute().Left(ui.Px(0)).Right(ui.Px(0)).
@@ -560,6 +624,25 @@ func (l *debugListEl) scrollbar(t ui.Theme, v bool, viewport, content, offset, m
 // debugTextSize is the debug panel's row text size; measurement must match
 // the painted size exactly (the segments set TextSize on their content).
 const debugTextSize = 12
+
+// measurePanelText shapes a proportional UI label at the panel's text
+// size and returns the painted width (0 when no text system is available).
+// The panel lists (git log, problems) render proportional labels, unlike
+// the debug segments' monospace rows.
+func measurePanelText(w *gpui.Window, s string) float32 {
+	if w == nil || s == "" {
+		return 0
+	}
+	sys := w.TextSystem()
+	if sys == nil {
+		return 0
+	}
+	fid, ok := sys.FontID(font.Font{Weight: font.WeightNormal})
+	if !ok {
+		return 0
+	}
+	return sys.LayoutLine(s, geometry.Px(debugTextSize), []text.FontRun{{Len: len(s), FontID: fid}}).Width.AsF32()
+}
 
 // measureMonoWidth shapes a plain monospace row label at the panel's text
 // size and returns the painted width (0 when no text system is available).

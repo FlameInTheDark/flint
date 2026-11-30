@@ -15,7 +15,7 @@ import (
 	"github.com/FlameInTheDark/go-gpui/style"
 )
 
-func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
+func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) *elements.Div {
 	var result toolResult
 	if load := ws.tools.git; load != nil {
 		result = load.result
@@ -72,10 +72,12 @@ func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
 	header := elements.NewDiv().Flex().ItemsCenter().FlexShrink(0).BgColor(t.Surface).BorderB_1().BorderColor(t.Surface2).
 		Child(tab("changes", changesTitle, false)).Child(tab("history", "History", true)).
 		Child(button("refresh", "↻", "Refresh Git", refresh))
-	list := debugList("git-list", ws.tools.leftScroll, nil, &ws.tools.leftTop)
+	list := debugHList("git-list", ws.tools.leftScroll, nil, &ws.tools.leftTop, &ws.tools.leftLeft, w)
+	persistScroll(ws.tools.leftScroll, &ws.tools.leftTop)
+	persistScrollLeft(ws.tools.leftScroll, &ws.tools.leftLeft)
 	panel := elements.NewDiv().Flex().FlexCol().MinH_0().BgColor(t.EditorBg).TextSize(ui.AbsPx(12)).Child(header)
 	if busy {
-		list.Child(debugRow("Running Git…", t.Dim))
+		list.addText("Running Git…", t.Dim)
 	}
 	if msg := ws.tools.gitMessage; msg != "" {
 		col := t.Dim
@@ -83,10 +85,11 @@ func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
 			col = t.Red
 		}
 		summary, _, _ := strings.Cut(msg, "\n")
-		list.Child(debugRow(summary, col).ID(elements.ButtonID("git-message")).TooltipBuilder(ui.Tooltip(strings.Join(strings.Fields(msg), " "))))
+		list.addRow(debugRow(summary, col).ID(elements.ButtonID("git-message")).TooltipBuilder(ui.Tooltip(strings.Join(strings.Fields(msg), " "))), measureMonoWidth(w, summary), 0)
 	}
 	if result.repo == "" {
-		return panel.Child(list.Child(debugRow(result.info, t.Dim)))
+		list.addText(result.info, t.Dim)
+		return panel.Child(list.element(t))
 	}
 	run := func(action, value string, w *gpui.Window) {
 		update(func(s *Workspace) {
@@ -108,14 +111,16 @@ func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
 	}
 	if ws.tools.gitHistory {
 		if len(result.history) == 0 {
-			list.Child(debugRow("No commits to display", t.Dim))
+			list.addText("No commits to display", t.Dim)
 		}
 		for _, commit := range result.history {
-			list.Child(elements.NewDiv().Flex().FlexCol().FlexShrink(0).MinW_0().OverflowHidden().WhitespaceNowrap().
+			line := commit.hash + "  ·  " + commit.date
+			wid := max(measurePanelText(w, commit.subject), measurePanelText(w, line))
+			list.addRow(elements.NewDiv().Flex().FlexCol().FlexShrink(0).MinW_0().OverflowHidden().WhitespaceNowrap().
 				Py(ui.DefPx(5)).BorderB_1().BorderColor(t.Surface1).TooltipBuilder(ui.Tooltip(commit.subject)).
-				Child(label(commit.subject, t.Text)).Child(label(commit.hash+"  ·  "+commit.date, t.Dim)))
+				Child(label(commit.subject, t.Text)).Child(label(line, t.Dim)), wid, 0)
 		}
-		return panel.Child(list).Child(branch)
+		return panel.Child(list.element(t)).Child(branch)
 	}
 	var groups [3][]int
 	var total gitLineStat
@@ -147,7 +152,7 @@ func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
 	}
 	panel.Child(toolbar)
 	if len(result.entries) == 0 {
-		list.Child(debugRow("Working tree clean", t.Dim))
+		list.addText("Working tree clean", t.Dim)
 	}
 	active := ws.diffs[ws.Buf()]
 	for group, title := range []string{"Staged", "Tracked", "Untracked"} {
@@ -158,12 +163,13 @@ func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
 		if ws.tools.gitCollapsed[group] {
 			arrow = "›"
 		}
-		list.Child(elements.NewDiv().Flex().ItemsCenter().H(ui.Px(26)).FlexShrink(0).CursorPointer().
-			Child(elements.NewDiv().Flex1().Child(label(arrow+"  "+title, t.Dim))).Child(ui.MonoText(fmt.Sprint(len(groups[group])), t.Dim)).
+		groupTitle := arrow + "  " + title
+		list.addRow(elements.NewDiv().Flex().ItemsCenter().H(ui.Px(26)).FlexShrink(0).CursorPointer().
+			Child(elements.NewDiv().Flex1().Child(label(groupTitle, t.Dim))).Child(ui.MonoText(fmt.Sprint(len(groups[group])), t.Dim)).
 			OnClick(func(_ gpui.ClickEvent, w *gpui.Window) {
 				update(func(s *Workspace) { s.tools.gitCollapsed[group] = !s.tools.gitCollapsed[group] })
 				w.Refresh()
-			}))
+			}), measurePanelText(w, groupTitle)+8+measureMonoWidth(w, fmt.Sprint(len(groups[group]))), 0)
 		if ws.tools.gitCollapsed[group] {
 			continue
 		}
@@ -200,7 +206,22 @@ func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
 				}
 				row.Child(iconButton(action+"-"+id, icon, tip, func(w *gpui.Window) { run(action, e.label, w) }))
 			}
-			list.Child(row)
+			pathW := float32(5 + measureMonoWidth(w, e.badge) + 5 + measurePanelText(w, filepath.Base(e.label)))
+			if dir := filepath.Dir(e.label); dir != "." {
+				pathW += 5 + measurePanelText(w, dir)
+			}
+			statW := float32(0)
+			if e.stat.added > 0 {
+				statW += 4 + measureMonoWidth(w, fmt.Sprintf("+%d", e.stat.added))
+			}
+			if e.stat.removed > 0 {
+				statW += 4 + measureMonoWidth(w, fmt.Sprintf("\u2212%d", e.stat.removed))
+			}
+			rowW := pathW + statW + 3
+			if !busy {
+				rowW += 23
+			}
+			list.addRow(row, rowW, 0)
 		}
 	}
 	var disabledReason string
@@ -228,7 +249,7 @@ func renderGitPanel(ws *Workspace, t ui.Theme, update updateFn) *elements.Div {
 		Child(elements.NewDiv().Flex().ItemsCenter().JustifyEnd().Gap(ui.DefPx(4)).
 			Child(commitButton("commit", "Commit", "Commit staged changes (Ctrl+Enter)", "commit")).
 			Child(commitButton("commit-push", "Commit & Push", "Commit staged changes, then push the current branch", "commit-push")))
-	return panel.Child(list).Child(branch).Child(footer)
+	return panel.Child(list.element(t)).Child(branch).Child(footer)
 }
 
 // draftRow returns rune offsets of the row containing the draft cursor.

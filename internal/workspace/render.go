@@ -469,6 +469,7 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                                         ExecutionLine:   execution,
                                         OnBreakpoint:    toggleBreakpoint,
                                         ShowMinimap:     ws.Cfg.Editor.ShowMinimap,
+                                        ShowIndentGuides: ws.Cfg.Editor.IndentGuidesEnabled(),
                                         FontSizePx:      float32(ws.Cfg.Editor.FontSize),
                                         AutoClosePairs:  ws.Cfg.Editor.AutoCloseEnabled(),
                                         RainbowBrackets: ws.Cfg.Editor.RainbowEnabled(),
@@ -644,6 +645,11 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                                 update(func(s *Workspace) { s.ToggleTerminal(w) })
                                 w.Refresh()
                         },
+                        Maximized: ws.TermMaximized,
+                        OnMaximize: func() {
+                                update(func(s *Workspace) { s.ToggleTermMaximize() })
+                                w.Refresh()
+                        },
                 })
         }
 
@@ -744,7 +750,7 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         // Status bar
         // -----------------------------------------------------------------------
         if ws.tools.left != "" {
-                treePanel = renderLeftTool(ws, t, update)
+                treePanel = renderLeftTool(ws, t, update, w)
         }
         if ws.tools.left == "git" && ws.tools.gitRefresh && !ws.tools.gitRefreshQueued && ws.tools.gitOp == nil {
                 ws.tools.gitRefreshQueued = true
@@ -768,38 +774,50 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         // -----------------------------------------------------------------------
         // Assembly
         // -----------------------------------------------------------------------
+        // The terminal's tool-window maximize: the dock takes the whole
+        // editor area (tree, tabs and the other docks hide).
+        maximizedTerm := ws.TermMaximized && ws.ShowTerminal && ws.Term != nil
+
         mainRow := elements.NewDiv().ID(ui.StructID("main-row")).Flex().FlexBasis(ui.Px(0)).FlexGrow(1)
         if ws.tools.rail {
                 mainRow.Child(renderToolRail(ws, t, update, toggleProject))
         }
-        if treePanel != nil {
+        if treePanel != nil && !maximizedTerm {
                 mainRow = mainRow.Child(treePanel)
         }
-        editorCol := elements.NewDiv().ID(ui.StructID("editor-col")).Flex().FlexCol().FlexBasis(ui.Px(0)).FlexGrow(1).MinW_0().Child(tabBar)
-        if findBar != nil {
-                editorCol = editorCol.Child(findBar)
-        }
-        editorCol = editorCol.Child(editorArea)
-        if termPanel != nil {
+        editorCol := elements.NewDiv().ID(ui.StructID("editor-col")).Flex().FlexCol().FlexBasis(ui.Px(0)).FlexGrow(1).MinW_0()
+        if maximizedTerm {
                 editorCol = editorCol.Child(termPanel)
+        } else {
+                editorCol = editorCol.Child(tabBar)
+                if findBar != nil {
+                        editorCol = editorCol.Child(findBar)
+                }
+                editorCol = editorCol.Child(editorArea)
+                if termPanel != nil {
+                        editorCol = editorCol.Child(termPanel)
+                }
         }
-        if ws.ShowGoOutput && ws.GoTask != nil {
+        if ws.ShowGoOutput && ws.GoTask != nil && !maximizedTerm {
                 editorCol = editorCol.Child(renderGoOutput(ws, t, update, w))
         }
-        if ws.ShowProblems {
-                editorCol = editorCol.Child(renderProblems(ws, t, update))
+        if ws.ShowProblems && !maximizedTerm {
+                editorCol = editorCol.Child(renderProblems(ws, t, update, w))
         }
-        if ws.ShowDebug {
+        if ws.ShowDebug && !maximizedTerm {
                 editorCol = editorCol.Child(renderDebug(ws, debugSnap, t, update, w))
         }
-        if ws.ShowTodos {
-                editorCol.Child(renderTodos(ws, t, update))
+        if ws.ShowTodos && !maximizedTerm {
+                editorCol.Child(renderTodos(ws, t, update, w))
         }
-        if ws.ShowVulns {
+        if ws.ShowVulns && !maximizedTerm {
                 editorCol.Child(renderVulns(ws, t, update, w))
         }
-        if ws.ShowProfile {
+        if ws.ShowProfile && !maximizedTerm {
                 editorCol.Child(renderProfile(ws, t, update, w))
+        }
+        if ws.ShowGitLog && !maximizedTerm {
+        	editorCol = editorCol.Child(renderGitLog(ws, t, update, w))
         }
         mainRow = mainRow.Child(editorCol)
 
@@ -926,7 +944,9 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                         case commandToggleTodos:
                                 s.toggleTodos(update, win)
                         case commandProblems:
-                                s.toggleProblems()
+                        	s.toggleProblems()
+                        case commandToggleGitLog:
+                        	s.toggleGitLog(update, win)
                         }
                 })
                 if openNativePicker {

@@ -46,6 +46,9 @@ type Editor struct {
 	// typing ( no longer inserts the closing half, selections do not
 	// wrap, closers do not type over. Same inverted-default reasoning.
 	DisableAutoClosePairs bool `json:"disable_auto_close_pairs"`
+	// DisableIndentGuides turns the vertical indentation guide lines off.
+	// Inverted like the other toggles so older settings files keep them on.
+	DisableIndentGuides bool `json:"disable_indent_guides"`
 }
 
 // RainbowEnabled reports whether the depth-colored bracket pairs are on
@@ -55,6 +58,9 @@ func (e Editor) RainbowEnabled() bool { return !e.DisableRainbowBrackets }
 
 // AutoCloseEnabled reports whether the smart auto-pairing keys are on.
 func (e Editor) AutoCloseEnabled() bool { return !e.DisableAutoClosePairs }
+
+// IndentGuidesEnabled reports whether the vertical indentation guides are on.
+func (e Editor) IndentGuidesEnabled() bool { return !e.DisableIndentGuides }
 
 // Terminal holds the dock's shell behavior.
 type Terminal struct {

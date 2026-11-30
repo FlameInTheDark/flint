@@ -879,26 +879,47 @@ func (s *iconSlot) bake(v iconVariant) *image.RGBA {
         scene := &render.Scene{}
         for _, spec := range s.specs {
                 b := render.NewPathBuilder()
+                // The current point in baked (device) coordinates. Arcs need it:
+                // an SVG endpoint arc is defined by its start and end, and the
+                // builder's own current point is not readable.
+                cur := geometry.Point[float32]{}
                 for _, op := range spec.ops {
                         switch op.cmd {
                         case 'M':
-                                b.MoveTo(geometry.Point[float32]{X: op.f[0] * sx, Y: op.f[1] * sy})
+                                cur = geometry.Point[float32]{X: op.f[0] * sx, Y: op.f[1] * sy}
+                                b.MoveTo(cur)
                         case 'L':
-                                b.LineTo(geometry.Point[float32]{X: op.f[0] * sx, Y: op.f[1] * sy})
+                                cur = geometry.Point[float32]{X: op.f[0] * sx, Y: op.f[1] * sy}
+                                b.LineTo(cur)
                         case 'C':
                                 b.CubicTo(
                                         geometry.Point[float32]{X: op.f[0] * sx, Y: op.f[1] * sy},
                                         geometry.Point[float32]{X: op.f[2] * sx, Y: op.f[3] * sy},
                                         geometry.Point[float32]{X: op.f[4] * sx, Y: op.f[5] * sy})
+                                cur = geometry.Point[float32]{X: op.f[4] * sx, Y: op.f[5] * sy}
                         case 'Q':
                                 b.QuadTo(
                                         geometry.Point[float32]{X: op.f[0] * sx, Y: op.f[1] * sy},
                                         geometry.Point[float32]{X: op.f[2] * sx, Y: op.f[3] * sy})
+                                cur = geometry.Point[float32]{X: op.f[2] * sx, Y: op.f[3] * sy}
                         case 'A':
-                                b.ArcTo(
-                                        geometry.Size[float32]{Width: op.f[0] * sx, Height: op.f[1] * sy},
-                                        op.f[2], op.f[3] != 0, op.f[4] != 0,
-                                        geometry.Point[float32]{X: op.f[5] * sx, Y: op.f[6] * sy})
+                                // Feed the builder cubics, not b.ArcTo: the
+                                // builder's own arc conversion over-tessellates
+                                // each sweep into hundreds of tiny quads and
+                                // the stroker spirals on segments that dense —
+                                // every arc-bearing icon (history, git-branch,
+                                // bug, gauge, refresh…) baked as a tangled
+                                // knot. SVGArcCubics emits at most one cubic
+                                // per 90 degrees — the same route the Svg
+                                // element's painter takes, whose pixels are
+                                // correct.
+                                to := geometry.Point[float32]{X: op.f[5] * sx, Y: op.f[6] * sy}
+                                if cur != to {
+                                        render.SVGArcCubics(cur,
+                                                geometry.Size[float32]{Width: op.f[0] * sx, Height: op.f[1] * sy},
+                                                op.f[2], op.f[3] != 0, op.f[4] != 0, to, b.CubicTo)
+                                }
+                                cur = to
                         case 'Z':
                                 b.Close()
                         case 'O':

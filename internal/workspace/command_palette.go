@@ -18,6 +18,8 @@ import (
 type CommandPaletteState struct {
 	Filter ui.InputState
 	Sel    int
+	Scroll *elements.ScrollHandle
+	Top    float32 // persisted vertical offset (the element tree rebuilds per frame)
 }
 
 type commandID uint8
@@ -54,6 +56,7 @@ const (
 	commandToggleVulns
 	commandRunVulncheck
 	commandToggleProfile
+	commandToggleGitLog
 	commandCaptureProfile
 	commandLoadProfile
 )
@@ -97,6 +100,7 @@ var commandEntries = []commandEntry{
 	{commandToggleVulns, "View: Toggle Vulnerabilities", "Show or hide the govulncheck panel", ""},
 	{commandRunVulncheck, "Go: Check Vulnerabilities", "Run govulncheck over the project dependencies", ""},
 	{commandToggleProfile, "View: Toggle Profiler", "Show or hide the pprof Profiler panel", ""},
+	{commandToggleGitLog, "View: Toggle Git Log", "Show or hide the Git history tool window", ""},
 	{commandCaptureProfile, "Go: Capture Profile…", "Fetch a live profile from a running server", ""},
 	{commandLoadProfile, "Go: Open Profile File…", "Load a pprof profile into the Profiler panel", ""},
 }
@@ -172,7 +176,36 @@ func RenderCommandPalette(p *CommandPaletteState, t ui.Theme, focus gpui.FocusHa
 			Px(ui.DefPx(12)).Gap(ui.DefPx(10)).BorderB_1().BorderColor(t.Surface1).
 			Child(elements.NewDiv().W(ui.Px(14)).TextSize(ui.AbsPx(18)).Child(elements.NewText(">").WithTextColor(t.Accent))).
 			Child(elements.NewDiv().FlexGrow(1).FlexShrink(0).H(ui.Px(26)).Child(input))
-		list := elements.NewDiv().Flex().FlexCol().FlexGrow(1).P(ui.DefPx(6)).Gap(ui.DefPx(2)).OverflowYScroll()
+		if p.Scroll == nil {
+			p.Scroll = elements.NewScrollHandle()
+		}
+		persistScroll(p.Scroll, &p.Top)
+		// Keyboard navigation keeps the selected command visible: the row
+		// stride is the 40px row plus the 2px gap.
+		const commandStride = float32(42)
+		if vh := p.Scroll.ViewportSize().Height.AsF32(); vh > 0 && len(visible) > 0 {
+			rowTop := float32(selected) * commandStride
+			rowBottom := rowTop + commandStride
+			viewTop := p.Scroll.Top().AsF32()
+			if rowTop < viewTop {
+				p.Top = rowTop
+				p.Scroll.SetTop(geometry.Px(p.Top))
+			} else if rowBottom > viewTop+vh {
+				p.Top = rowBottom - vh
+				p.Scroll.SetTop(geometry.Px(p.Top))
+			}
+		}
+		list := elements.NewDiv().Flex().FlexCol().FlexGrow(1).MinH_0().P(ui.DefPx(6)).Gap(ui.DefPx(2)).
+			OverflowYScroll().TrackScroll(p.Scroll).
+			OnScroll(func(ev platform.ScrollEvent, w *gpui.Window) {
+				dy := ev.Delta.PixelDelta(geometry.Px(20)).Y.AsF32()
+				if dy != 0 {
+					p.Scroll.ScrollTopBy(-dy)
+					p.Top = max(float32(0), p.Top-dy)
+					w.StopPropagation()
+					w.Refresh()
+				}
+			})
 		if len(visible) == 0 {
 			list = list.Child(elements.NewDiv().P(ui.DefPx(12)).Child(elements.NewText("No matching commands").WithTextColor(t.Dim)))
 		}
@@ -202,7 +235,7 @@ func RenderCommandPalette(p *CommandPaletteState, t ui.Theme, focus gpui.FocusHa
 		}
 		return elements.NewDiv().Flex().FlexCol().FlexGrow(1).
 			TrackFocus(focus).OnKeyDown(keyHandler).
-			Child(search).Child(list).
+			Child(search).Child(wrapScrollChrome("command-list", t, p.Scroll, &p.Top, nil, list)).
 			Child(elements.NewDiv().H(ui.Px(30)).FlexShrink(0).Flex().ItemsCenter().Px(ui.DefPx(12)).BorderT_1().BorderColor(t.Surface1).
 				TextSize(ui.AbsPx(12)).Child(elements.NewText("↑↓ navigate   Enter run   Esc dismiss").WithTextColor(t.Overlay)))
 	}

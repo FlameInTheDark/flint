@@ -8,15 +8,30 @@ import (
 	"github.com/FlameInTheDark/flint/internal/lsp"
 	"github.com/FlameInTheDark/flint/internal/ui"
 	"github.com/FlameInTheDark/go-gpui/elements"
-	"github.com/FlameInTheDark/go-gpui/geometry"
 	"github.com/FlameInTheDark/go-gpui/gpui"
-	"github.com/FlameInTheDark/go-gpui/platform"
 	"github.com/FlameInTheDark/go-gpui/style"
 )
 
 type workspaceProblem struct {
 	buffer     *editor.Buffer
 	diagnostic lsp.Diagnostic
+}
+
+// toggleGitLog flips the Git Log dock; sibling docks close (one at a
+// time, like the IntelliJ tool windows) and the history loads on open.
+func (ws *Workspace) toggleGitLog(update updateFn, w *gpui.Window) {
+	ws.ShowGitLog = !ws.ShowGitLog
+	if ws.ShowGitLog {
+		ws.ShowTerminal, ws.ShowGoOutput, ws.ShowProblems = false, false, false
+		ws.ShowDebug, ws.ShowTodos, ws.ShowVulns, ws.ShowProfile = false, false, false, false
+		if ws.tools.gitLogScroll == nil {
+			ws.tools.gitLogScroll = elements.NewScrollHandle()
+		}
+		if ws.tools.gitLogListScroll == nil {
+			ws.tools.gitLogListScroll = elements.NewScrollHandle()
+		}
+		ws.startGitLogLoad(update, w)
+	}
 }
 
 func (ws *Workspace) toggleProblems() {
@@ -76,7 +91,7 @@ func (ws *Workspace) openProblem(p workspaceProblem) {
 	ws.NoteCaretActivity()
 }
 
-func renderProblems(ws *Workspace, t ui.Theme, update updateFn) gpui.Element {
+func renderProblems(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) gpui.Element {
 	problems := ws.problems()
 	h := ws.problemScroll
 	persistScroll(h, &ws.problemTop)
@@ -87,18 +102,10 @@ func renderProblems(ws *Workspace, t ui.Theme, update updateFn) gpui.Element {
 			w.Focus(ws.FocusEditor)
 			w.Refresh()
 		}).Child(elements.NewText("×").WithTextColor(t.Dim)))
-	body := elements.NewDiv().ID(elements.ButtonID("problems-list")).Flex().FlexCol().Flex1().OverflowYScroll().TrackScroll(h).Py(ui.DefPx(4)).TextSize(ui.AbsPx(12)).
-		OnScroll(func(ev platform.ScrollEvent, w *gpui.Window) {
-			dy := ev.Delta.PixelDelta(geometry.Px(20)).Y.AsF32()
-			if dy != 0 {
-				h.ScrollTopBy(-dy)
-				ws.problemTop = max(0, ws.problemTop-dy)
-				w.StopPropagation()
-				w.Refresh()
-			}
-		})
+	list := debugHList("problems-list", h, nil, &ws.problemTop, nil, w)
+	persistScroll(h, &ws.problemTop)
 	if len(problems) == 0 {
-		body = body.Child(elements.NewDiv().Px(ui.DefPx(12)).Py(ui.DefPx(8)).Child(elements.NewText("No problems reported by open language servers.").WithTextColor(t.Dim)))
+		list.addText("No problems reported by open language servers.", t.Dim)
 	}
 	for i, p := range problems {
 		color, label := t.Sky, "Info"
@@ -122,7 +129,8 @@ func renderProblems(ws *Workspace, t ui.Theme, update updateFn) gpui.Element {
 			w.Refresh()
 		}).
 			Child(elements.NewText(label).WithTextColor(color)).Child(elements.NewText(location).WithTextColor(t.Accent)).Child(elements.NewText(message).WithTextColor(t.Text))
-		body = body.Child(row)
+		wid := 12 + measurePanelText(w, label) + 8 + measurePanelText(w, location) + 8 + measurePanelText(w, message)
+		list.addRow(row, wid, 0)
 	}
 	return elements.NewDiv().ID(elements.ButtonID("problems-panel")).Flex().FlexCol().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).BgColor(t.EditorBg).BorderT_1().BorderColor(t.Surface1).
 		// Shared dock resize strip: dragging the top edge re-anchors the
@@ -131,5 +139,5 @@ func renderProblems(ws *Workspace, t ui.Theme, update updateFn) gpui.Element {
 			update(func(s *Workspace) { s.SetTermHeight(y) })
 			w.Refresh()
 		})).
-		Child(header).Child(body)
+		Child(header).Child(list.element(t))
 }
