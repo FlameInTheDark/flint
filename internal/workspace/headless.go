@@ -591,7 +591,7 @@ func verifyRealProject(a *demo.App[Workspace], update func(f func(*Workspace)), 
 	// Leave the demo view as verifyEditorExtras restored it.
 	update(func(ws *Workspace) { ws.ShowTree = false })
 	a.Handle.Window.Draw()
-	demo.Printf("editor", "real project frames rendered from "+abs)
+	demo.Printf("editor", "real project frames rendered from %s", abs)
 }
 
 // verifyEditorExtras renders the module-file support (go.mod / go.sum),
