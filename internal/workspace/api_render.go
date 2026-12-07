@@ -1168,7 +1168,8 @@ func renderBodyPane(ws *Workspace, tabBuf *editor.Buffer, pes *bodyEditorState, 
 		}
 		return v
 	}
-	return editor.RenderPane(editor.PaneConfig{
+	viewportW := max(200, ws.paneWidth()*3/5-16)
+	pane := editor.RenderPane(editor.PaneConfig{
 		Buf:              pes.buf,
 		Theme:            t,
 		Metrics:          editor.Metrics{CharAdvance: ws.CharAdvance, LineHeight: ws.LineHeight},
@@ -1178,7 +1179,7 @@ func renderBodyPane(ws *Workspace, tabBuf *editor.Buffer, pes *bodyEditorState, 
 		ScrollF:          pes.scrollF,
 		ScrollX:          pes.scrollX,
 		ViewportH:        viewportH,
-		ViewportW:        max(200, ws.paneWidth()*3/5-16),
+		ViewportW:        viewportW,
 		ShowGutter:       ws.ShowLineNumbers,
 		ShowMinimap:      false,
 		ShowIndentGuides: ws.Cfg.Editor.IndentGuidesEnabled(),
@@ -1199,13 +1200,49 @@ func renderBodyPane(ws *Workspace, tabBuf *editor.Buffer, pes *bodyEditorState, 
 					return
 				}
 				s.NoteCaretActivity()
+				revision, cursor := pes.buf.Revision, pes.buf.Cursor
 				f(pes.buf)
+				if s.isAPIScriptBuffer(pes.buf) {
+					s.changedLanguage(pes.buf, revision, cursor)
+				}
 				scrollIntoView()
 				cur.markDirty(tabBuf)
 			})
 		},
 		OnKey: func(ev platform.KeyDownEvent) bool {
 			k := ev.Keystroke
+			if ws.completion != nil && ws.completion.buffer == pes.buf {
+				switch k.Key {
+				case "up", "down":
+					update(func(s *Workspace) {
+						if s.completion != nil {
+							delta := 1
+							if k.Key == "up" {
+								delta = -1
+							}
+							n := len(s.completion.items)
+							s.completion.selected = (s.completion.selected + delta + n) % n
+						}
+					})
+					return true
+				case "enter", "tab":
+					update(func(s *Workspace) {
+						if s.completion != nil {
+							s.acceptCompletion(s.completion.selected)
+						}
+					})
+					return true
+				case "escape":
+					update(func(s *Workspace) { s.completion = nil })
+					return true
+				case "left", "right", "home", "end":
+					update(func(s *Workspace) { s.completion = nil })
+				}
+			}
+			if (k.Modifiers.Control || k.Modifiers.Platform) && (k.Key == "space" || k.Key == " ") && ws.isAPIScriptBuffer(pes.buf) {
+				update(func(s *Workspace) { s.showAPIScriptCompletions(pes.buf) })
+				return true
+			}
 			if (k.Modifiers.Control || k.Modifiers.Platform) && !k.Modifiers.Alt && k.Key == "enter" {
 				update(func(s *Workspace) { s.sendAPITab(tabBuf, update, w) })
 				if w != nil {
@@ -1226,6 +1263,12 @@ func renderBodyPane(ws *Workspace, tabBuf *editor.Buffer, pes *bodyEditorState, 
 		},
 		OnSave: func() { update(func(s *Workspace) { s.saveAPITab(tabBuf) }) },
 	})
+	if ws.completion != nil && ws.completion.buffer == pes.buf {
+		return elements.NewDiv().Flex().FlexCol().Flex1().MinH_0().Relative().
+			Child(pane).
+			Child(renderAPIScriptPopup(ws, t, update, w, pes, viewportW, viewportH))
+	}
+	return pane
 }
 
 func labelID(s string) string {

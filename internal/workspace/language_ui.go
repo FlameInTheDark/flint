@@ -64,6 +64,11 @@ func fitCompletionText(s string, width float32, measure func(string) float32) st
 
 func renderCompletions(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window, winW, winH float32) gpui.Element {
 	c := ws.completion
+	if ws.isAPIScriptBuffer(c.buffer) {
+		// Script sub-editors render their popup in-pane (renderBodyPane);
+		// this root popup is positioned for the main editor pane only.
+		return elements.NewDiv()
+	}
 	b := c.buffer
 	line, _ := b.OffsetToLC(b.Cursor)
 	x := ws.paneLeft()
@@ -86,7 +91,17 @@ func renderCompletions(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Windo
 		y -= height + ws.LineHeight
 	}
 	y = max(float32(8), min(y, winH-height-8))
-	box := elements.NewDiv().ID(elements.ButtonID("completion-popup")).Absolute().Left(ui.Px(x)).Top(ui.Px(y)).W(ui.Px(width)).
+	box := renderCompletionBox(ws, t, update, w, width, rows, ws.FocusEditor)
+	return elements.NewDiv().Absolute().Left(ui.Px(x)).Top(ui.Px(y)).Child(box)
+}
+
+// renderCompletionBox builds the shared completion popup body (header,
+// rows, footer); callers position it (root: main-editor window coords,
+// script panes: pane-local coords) and pass the focus handle to restore
+// after a pick.
+func renderCompletionBox(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window, width float32, rows int, focus gpui.FocusHandle) gpui.Element {
+	c := ws.completion
+	box := elements.NewDiv().ID(elements.ButtonID("completion-popup")).W(ui.Px(width)).
 		Flex().FlexCol().BgColor(t.Surface).Border_1().BorderColor(t.Surface2).Rounded(ui.AbsPx(7)).OverflowHidden().
 		// Opaque to input like the documentation popup: editor press,
 		// capture and scroll handlers must not fire through the popup —
@@ -116,7 +131,7 @@ func renderCompletions(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Windo
 			Hover(func(s *style.StyleRefinement) { s.BgColor(t.Surface2) }).
 			OnClick(func(_ gpui.ClickEvent, w *gpui.Window) {
 				update(func(s *Workspace) { s.acceptCompletion(idx) })
-				w.Focus(ws.FocusEditor)
+				w.Focus(focus)
 				w.Refresh()
 			}).
 			Child(elements.NewDiv().W(ui.Px(16)).FlexShrink(0).Child(ui.MonoText(completionKind(item.Kind), t.Mauve)))
@@ -134,6 +149,32 @@ func renderCompletions(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Windo
 		box = box.Child(row)
 	}
 	return box.Child(elements.NewDiv().H(ui.Px(25)).Flex().ItemsCenter().Px(ui.DefPx(12)).BorderT_1().BorderColor(t.Surface1).TextSize(ui.AbsPx(11)).Child(elements.NewText("↑ ↓ navigate    Enter / Tab insert    Esc dismiss").WithTextColor(t.Dim)))
+}
+
+// renderAPIScriptPopup positions the completion box inside an API script
+// sub-editor pane (pane-local coordinates from the buffer's caret and
+// the pane scroll state), for renderBodyPane to overlay.
+func renderAPIScriptPopup(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window, pes *bodyEditorState, viewportW, viewportH float32) gpui.Element {
+	c := ws.completion
+	b := pes.buf
+	line, _ := b.OffsetToLC(b.Cursor)
+	gutter := float32(editor.GutterLeftInset)
+	if ws.ShowLineNumbers {
+		gutter = editor.GutterWidth(b.LineCount(), ws.CharAdvance, editor.Foldable(b.LanguageOf()))
+	}
+	caretX, _ := ws.codeShaper.CaretMetrics(b, t)
+	x := gutter + caretX - pes.scrollX
+	y := (float32(line)-pes.scrollF+1)*ws.LineHeight
+	width := max(float32(0), min(float32(410), viewportW-16))
+	rows := min(len(c.items), max(1, min(8, int((viewportH-73)/27))))
+	height := float32(32 + rows*27 + 25)
+	x = max(float32(8), min(x, viewportW-width-8))
+	if y+height > viewportH {
+		y -= height + ws.LineHeight
+	}
+	y = max(float32(8), y)
+	box := renderCompletionBox(ws, t, update, w, width, rows, pes.focus)
+	return elements.NewDiv().Absolute().Left(ui.Px(x)).Top(ui.Px(y)).Child(box)
 }
 
 func renderDocumentation(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window, winW, winH float32) gpui.Element {

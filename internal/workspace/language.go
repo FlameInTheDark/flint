@@ -570,6 +570,14 @@ func (ws *Workspace) changedLanguage(b *editor.Buffer, revision uint64, cursor i
 			kind = "completion"
 		}
 	}
+	if ws.isAPIScriptBuffer(b) {
+		// In-memory JS snippet: no LSP server attaches (empty path), so
+		// completions come from the built-in Flint script provider.
+		if kind == "completion" {
+			ws.showAPIScriptCompletions(b)
+		}
+		return
+	}
 	ws.requestLanguage(b, kind, b.Cursor, 0, 0)
 }
 
@@ -658,7 +666,11 @@ func completionEdits(b *editor.Buffer, item lsp.CompletionItem) error {
 
 func (ws *Workspace) acceptCompletion(index int) {
 	c := ws.completion
-	if c == nil || c.buffer != ws.Buf() || c.revision != c.buffer.Revision || index < 0 || index >= len(c.items) {
+	if c == nil || c.revision != c.buffer.Revision || index < 0 || index >= len(c.items) {
+		ws.completion = nil
+		return
+	}
+	if c.buffer != ws.Buf() && !ws.isAPIScriptBuffer(c.buffer) {
 		ws.completion = nil
 		return
 	}
@@ -668,5 +680,7 @@ func (ws *Workspace) acceptCompletion(index int) {
 		ws.requestLanguage(c.buffer, "sync", c.buffer.Cursor, 0, 0)
 	}
 	ws.completion = nil
-	ws.scrollCaretIntoViewX()
+	if c.buffer == ws.Buf() {
+		ws.scrollCaretIntoViewX()
+	}
 }

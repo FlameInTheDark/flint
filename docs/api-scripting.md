@@ -68,6 +68,39 @@ Collections and folders carry the same three blocks in `collection.api` / `folde
 | Post-response | request → folder(s) inner→outer → collection |
 | Tests | request → folder(s) inner→outer → collection |
 
+## Autocomplete in the script editors
+
+Script editors (pre-request, post-response, tests) offer built-in
+completions as you type — no external language server needed, and no
+configuration. Suggestions appear while typing identifiers and after `.`:
+
+- **Flint API members** matched to context: `vars.` / `env.` methods,
+  `request.` mutators, `response.` accessors, `crypto.` / `CryptoJS.`
+  helpers, `console.`, `assert.`, and full chai-style chains —
+  `expect(...).to.` assertions, `.to.be.` getters (`success`, `error`,
+  `ok`, …), `.to.have.` (`status`, `header`, `body`, `jsonBodyMember`, …),
+  `.to.deep.equal`, `.to.have.all.keys`, and the members of a
+  `sendRequest(...)` result.
+- **Globals** (`test`, `check`, `expect`, `sendRequest`, `xml2Json`, …),
+  common JS builtins/keywords, and starter snippets (named test,
+  status assertion, JSON-member assertion, `vars.set`, `sendRequest`,
+  logging the body).
+- **Built-in JS objects and prototypes**: `JSON.`/`Math.`/`Object.`/
+  `Array.`/`String.`/`Number.`/`Date.`/`Promise.` members, String methods
+  after known string-returning calls (`response.bodyText().`,
+  `vars.get('…').`, `crypto.sha256('…').`, …), Array methods after
+  `.split()`/`.map()`/`.filter()` results, and `new Date()` instance
+  methods.
+- **Variable names** inside `vars.get("…")` / `vars.set("…")` /
+  `processEnv("…")` string literals, drawn from the active environment,
+  the collection variables, and variables saved by earlier sends.
+
+Navigate with ↑/↓, insert with **Enter** or **Tab**, dismiss with **Esc**;
+**Ctrl+Space** forces the list. Because script buffers are in-memory
+snippets with no file path, external language servers (e.g. a TypeScript
+server from `language-servers/`) do not attach to them — the built-in
+provider above is the source of script help by design.
+
 ## Variables
 
 Scripts read/write a merged variable map. Precedence (lowest → highest) in a tab send:

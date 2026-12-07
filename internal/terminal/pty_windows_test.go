@@ -68,13 +68,13 @@ func TestConPTYSmoke(t *testing.T) {
 }
 
 // TestWindowsCommandLineQuotes pins the CreateProcessW command-line
-// quoting: bare argv[0], quoted arguments with spaces, embedded quotes
+// quoting: argv[0] quoted when it has spaces, quoted arguments with spaces, embedded quotes
 // escaped.
 func TestWindowsCommandLineQuotes(t *testing.T) {
 	if got := windowsCommandLine(`cmd.exe`); got != "cmd.exe" {
 		t.Errorf("argv0 without spaces = %q, want cmd.exe", got)
 	}
-	if got := windowsCommandLine(`C:\Program Files\tool.exe`, `-c`, `echo hi`); got != `C:\Program Files\tool.exe -c "echo hi"` {
+	if got := windowsCommandLine(`C:\Program Files\tool.exe`, `-c`, `echo hi`); got != `"C:\Program Files\tool.exe" -c "echo hi"` {
 		t.Errorf("spaced path = %q", got)
 	}
 	if got := windowsCommandLine(`tool`, `he said "hi"`); got != `tool "he said \"hi\""` {

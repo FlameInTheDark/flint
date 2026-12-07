@@ -2,6 +2,7 @@ package terminal
 
 import (
         "os"
+        "path/filepath"
         "runtime"
         "strings"
         "sync/atomic"
@@ -170,6 +171,16 @@ func TestInterruptPassesCtrlC(t *testing.T) {
         waitOut(t, tr, 5*time.Second, "sleep 30")
         start := time.Now()
         tr.Interrupt() // 0x03
+        // Some shells (MSYS2/Git Bash) flush queued input when SIGINT lands,
+        // so wait for the fresh prompt (second '$') before typing again.
+        deadline := time.Now().Add(5 * time.Second)
+        for time.Now().Before(deadline) {
+                out := strings.Join(tr.Output(), "\n")
+                if strings.Count(out, "$") >= 2 {
+                        break
+                }
+                time.Sleep(20 * time.Millisecond)
+        }
         typeLine(tr, "echo back")
         out := waitOut(t, tr, 5*time.Second, "back")
         if time.Since(start) > 3*time.Second {
@@ -237,7 +248,10 @@ func TestSessionStartDir(t *testing.T) {
         tr.EnsureStarted(80, 10)
         waitOut(t, tr, 10*time.Second, "$")
         typeLine(tr, "pwd")
-        waitOut(t, tr, 10*time.Second, dir)
+        // Compare the trailing path: Git Bash on Windows prints the MSYS2
+        // form (/tmp/… for %TEMP%) instead of the raw Windows path.
+        want := filepath.Base(filepath.Dir(dir)) + "/" + filepath.Base(dir)
+        waitOut(t, tr, 10*time.Second, want)
         _ = os.Getwd
 }
 
