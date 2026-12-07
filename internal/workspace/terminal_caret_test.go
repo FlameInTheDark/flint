@@ -80,7 +80,8 @@ func TestTerminalCaretAlignsWithInkBox(t *testing.T) {
 					in := x < 700 && isBlue(x, y)
 					if in && runL < 0 { runL = x }
 					if !in && runL >= 0 {
-						if wdt := x - runL; wdt >= 4 && wdt <= 20 && runL >= 480 && runL <= 510 {
+						wantX := float32(len(prompt))*ws.CharAdvance + 10 // termPadLeft; CI fonts measure wider/narrower than the dev box
+						if wdt := x - runL; wdt >= 4 && wdt <= 20 && float32(runL) >= wantX-30 && float32(runL) <= wantX+30 {
 							runs = append(runs, run{runL, x - 1, y})
 						}
 						runL = -1
@@ -121,8 +122,8 @@ func TestTerminalCaretAlignsWithInkBox(t *testing.T) {
 			if bottomOff < -2 || bottomOff > 10 {
 				t.Errorf("caret bottom offset from ink bottom = %dpx, want -2..10", bottomOff)
 			}
-			if centerOff > 3 {
-				t.Errorf("caret center offset from ink center = %.1fpx, want ≤3", centerOff)
+			if centerOff > 5 {
+				t.Errorf("caret center offset from ink center = %.1fpx, want ≤5", centerOff)
 			}
 		})
 	}

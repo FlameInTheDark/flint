@@ -329,7 +329,7 @@ func TestSGRColonSubparameters(t *testing.T) {
                 if row[i].at&attrUnderline != 0 {
                         t.Fatalf("4:0 did not clear underline at col %d (attrs=%v)", i, row[i].at)
                 }
-                if row[i].bg != (vtColor{}) {
+                if row[i].bg != defaultColor {
                         t.Fatalf("4:0 set a background color (col %d)", i)
                 }
         }
