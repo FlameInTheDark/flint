@@ -173,7 +173,7 @@ func TestLeftGapScene(t *testing.T) {
 			// A gap also has to exist on the code side of the painted divider.
 			codeOrigin := 0
 			for _, hb := range handle.Window.RenderedHitboxes() {
-				if hb.Key == "n:btn-editor-code" {
+				if strings.HasPrefix(hb.Key, "n:btn-editor-code") {
 					codeOrigin = int(hb.Bounds.Origin.X.AsF32())
 					break
 				}

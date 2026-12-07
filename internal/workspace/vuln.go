@@ -428,7 +428,7 @@ func renderVulns(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) gpu
         }
         return elements.NewDiv().ID(elements.ButtonID("vuln-panel")).Flex().FlexCol().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).
                 BgColor(t.EditorBg).BorderT_1().BorderColor(t.Surface1).
-                Child(renderDockResize("vuln-resize", t, func(y float32, win *gpui.Window) {
+                Child(renderDockResize("vuln-resize", t, &ws.gripDrag, func(y float32, win *gpui.Window) {
                         update(func(s *Workspace) { s.SetTermHeight(y) })
                         win.Refresh()
                 })).

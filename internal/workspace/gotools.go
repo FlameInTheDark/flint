@@ -274,7 +274,7 @@ func renderGoOutput(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) 
         panel := elements.NewDiv().ID(elements.ButtonID("go-output-panel")).Flex().FlexCol().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).BgColor(t.EditorBg).BorderT_1().BorderColor(t.Surface1).
                 // Shared dock resize strip: dragging the top edge re-anchors
                 // the bottom dock's height (the terminal dock's edge behavior).
-                Child(renderDockResize("go-output-resize", t, func(y float32, w *gpui.Window) {
+                Child(renderDockResize("go-output-resize", t, &ws.gripDrag, func(y float32, w *gpui.Window) {
                         update(func(s *Workspace) { s.SetTermHeight(y) })
                         w.Refresh()
                 })).

@@ -12,6 +12,7 @@ import (
 	"github.com/FlameInTheDark/go-gpui/platform/headless"
 
 	"github.com/FlameInTheDark/flint/internal/config"
+	"github.com/FlameInTheDark/flint/internal/ui"
 	"github.com/FlameInTheDark/flint/internal/workspace"
 )
 
@@ -119,7 +120,18 @@ func TestVisualSettingsScene(t *testing.T) {
 	if len(themes) < 5 {
 		t.Fatalf("theme rows missing: %d", len(themes))
 	}
-	clickRect(hw, themes[2]) // ThemeNames()[2] = Tokyo Night
+	// Theme rows follow ThemeNames() order (sorted by y); pick Tokyo
+	// Night by its index there instead of a hard-coded position.
+	tokyoIdx := -1
+	for i, name := range ui.ThemeNames() {
+		if name == "Tokyo Night" {
+			tokyoIdx = i
+		}
+	}
+	if tokyoIdx < 0 || tokyoIdx >= len(themes) {
+		t.Fatalf("Tokyo Night theme row missing: index %d of %d rows", tokyoIdx, len(themes))
+	}
+	clickRect(hw, themes[tokyoIdx])
 	handle.Window.Draw()
 	if ws := handle.View.Read(cx); ws.Cfg.Appearance.Theme != "Tokyo Night" {
 		t.Fatalf("theme click did not apply: %q", ws.Cfg.Appearance.Theme)

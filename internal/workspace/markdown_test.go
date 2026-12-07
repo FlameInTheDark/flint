@@ -244,9 +244,19 @@ func TestMarkdownPreviewAndDocumentationScroll(t *testing.T) {
 	handle.Window.SetRootView(handle.View.ID(), func(w *gpui.Window, c *app.App) gpui.Element { return handle.View.Read(c).Render(&handle, c, w) })
 	handle.Window.Draw()
 	hw := hp.LastWindow()
-	// The button sits at the far right of the tab strip.
-	hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: geometry.PointPixels(955, 45)})
-	hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: geometry.PointPixels(955, 45)})
+	// The toggle floats at the code view's top-right corner.
+	clickPreviewToggle := func() {
+		for _, hb := range handle.Window.RenderedHitboxes() {
+			if strings.Contains(hb.Key, "markdown-preview-toggle") {
+				p := geometry.PointPixels(hb.Bounds.Origin.X.AsF32()+hb.Bounds.Size.Width.AsF32()/2, hb.Bounds.Origin.Y.AsF32()+hb.Bounds.Size.Height.AsF32()/2)
+				hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: p})
+				hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: p})
+				return
+			}
+		}
+		t.Fatal("markdown preview toggle button not rendered")
+	}
+	clickPreviewToggle()
 	handle.Window.Draw()
 	ws := handle.View.Read(application.App)
 	state := ws.markdownPreview[ws.Buf()]
@@ -262,8 +272,7 @@ func TestMarkdownPreviewAndDocumentationScroll(t *testing.T) {
 		t.Fatal("preview wheel did not scroll")
 	}
 	// Return to source, then open a long documentation popup at a known position.
-	hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: geometry.PointPixels(955, 45)})
-	hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: geometry.PointPixels(955, 45)})
+	clickPreviewToggle()
 	if state.enabled {
 		t.Fatal("preview button did not return to source")
 	}

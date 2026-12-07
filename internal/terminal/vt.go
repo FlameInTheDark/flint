@@ -18,12 +18,46 @@ import (
 // vtColor is a cell color: default, a palette index (0-255), or direct RGB.
 type vtColor struct {
         rgb     bool
+        def     bool // theme default; distinct from palette index 0 (black)
         idx     uint8
         r, g, b uint8
 }
 
-// defaultFg / defaultBg mean "the theme decides" (the pane maps them).
-var defaultColor = vtColor{}
+// defaultColor means "the theme decides" (the pane maps it to the
+// theme's default fg/bg). It must not collide with palette index 0.
+var defaultColor = vtColor{def: true}
+
+// blankCell is an untouched cell: blank rune with default colors.
+func blankCell() vtCell {
+        return vtCell{fg: defaultColor, bg: defaultColor}
+}
+
+// makeBlankCells builds n blank cells.
+func makeBlankCells(n int) []vtCell {
+        cells := make([]vtCell, n)
+        for i := range cells {
+                cells[i] = blankCell()
+        }
+        return cells
+}
+
+// eraseCell is the blank cell erase operations leave behind: under
+// BCE (background-color erase, xterm behavior) erased cells take the
+// *current* SGR background, not the theme default — full-screen TUIs
+// repaint regions by setting a bg then erasing, and expect the
+// erased area to take that bg.
+func (e *vtEmu) eraseCell() vtCell {
+        return vtCell{fg: e.fg, bg: e.bg}
+}
+
+func (e *vtEmu) makeEraseCells(n int) []vtCell {
+        cells := make([]vtCell, n)
+        c := e.eraseCell()
+        for i := range cells {
+                cells[i] = c
+        }
+        return cells
+}
 
 // cellAttrs are the SGR character attributes a run can carry.
 type cellAttrs uint16
@@ -47,11 +81,19 @@ type vtCell struct {
         tail bool // second half of a wide pair
 }
 
+// savedCursor is the DECSC/DECRSC saved state (cursor + SGR + charset).
+type savedCursor struct {
+        x, y                   int
+        fg, bg                 vtColor
+        attrs                  cellAttrs
+        g0Dec, g1Dec, g1Locked bool
+}
+
 // vtScreen is one screen buffer (primary or alternate).
 type vtScreen struct {
         grid           [][]vtCell
         curX, curY     int
-        savedX, savedY int
+        saved savedCursor
         top, bottom    int // scroll region (inclusive rows)
 }
 
@@ -84,6 +126,7 @@ type vtEmu struct {
         focusMode   bool // 1004: report focus in/out
         syncOutput  bool // 2026: apps batch updates; no functional effect here
         cursorShape int  // DECSCUSR: 0/2 block, 4 underline, 6 bar
+        g0Dec, g1Dec, g1Locked bool // DEC special-graphics designation + G1 lock (SO/SI)
 
         // colors/pixels reported by OSC 10/11 and CSI 14 t queries: the pane
         // keeps them in sync with the theme and the grid geometry.
@@ -130,7 +173,7 @@ const (
 
 // newEmu creates an emulator with the given grid size.
 func newEmu(cols, rows, maxHistory int) *vtEmu {
-        e := &vtEmu{maxHistory: maxHistory, cursorVisible: true, autowrap: true}
+        e := &vtEmu{maxHistory: maxHistory, cursorVisible: true, autowrap: true, fg: defaultColor, bg: defaultColor}
         // Dark-theme defaults for OSC 10/11 replies; the pane overrides them
         // with the live theme colors (SetColors).
         e.fgR, e.fgG, e.fgB = 0xd5, 0xd5, 0xd5
@@ -145,8 +188,9 @@ func newEmu(cols, rows, maxHistory int) *vtEmu {
 func (e *vtEmu) resetScreen(s *vtScreen) {
         s.curX, s.curY = 0, 0
         s.top, s.bottom = 0, e.rows-1
+        s.saved = savedCursor{fg: defaultColor, bg: defaultColor}
         for i := range s.grid {
-                s.grid[i] = make([]vtCell, e.cols)
+                s.grid[i] = e.makeEraseCells(e.cols)
         }
 }
 
@@ -168,27 +212,44 @@ func (e *vtEmu) resize(cols, rows int) {
                 for i := range s.grid {
                         row := s.grid[i]
                         if len(row) < cols {
-                                s.grid[i] = append(row, make([]vtCell, cols-len(row))...)
+                                s.grid[i] = append(row, makeBlankCells(cols-len(row))...)
                         } else if len(row) > cols {
                                 s.grid[i] = row[:cols]
                         }
                 }
                 // Fit rows: grow pulls from history on the primary screen.
                 if len(s.grid) < rows {
-                        for len(s.grid) < rows {
-                                var row []vtCell
-                                if s == &e.prim && len(e.history) > 0 && grew {
-                                        row = e.history[len(e.history)-1]
+                        // Pulled-back history rows re-enter at the TOP:
+                        // the screen grows upward into the scrollback
+                        // (xterm semantics), so existing lines keep their
+                        // order. Appending them at the bottom interleaved
+                        // scrolled-off output below the prompt after the
+                        // dock was enlarged.
+                        var pulled [][]vtCell
+                        if s == &e.prim && grew {
+                                for len(pulled) < rows-len(s.grid) && len(e.history) > 0 {
+                                        row := e.history[len(e.history)-1]
                                         e.history = e.history[:len(e.history)-1]
                                         if len(row) < cols {
-                                                row = append(row, make([]vtCell, cols-len(row))...)
+                                                row = append(row, makeBlankCells(cols-len(row))...)
                                         } else if len(row) > cols {
                                                 row = row[:cols]
                                         }
-                                } else {
-                                        row = make([]vtCell, cols)
+                                        pulled = append([][]vtCell{row}, pulled...)
                                 }
-                                s.grid = append(s.grid, row)
+                        }
+                        if len(pulled) > 0 {
+                                grown := make([][]vtCell, 0, rows)
+                                grown = append(grown, pulled...)
+                                grown = append(grown, s.grid...)
+                                s.grid = grown
+                                // Content shifted down; the cursor (and its
+                                // saved slot) follows its line.
+                                s.curY += len(pulled)
+                                s.saved.y += len(pulled)
+                        }
+                        for len(s.grid) < rows {
+                                s.grid = append(s.grid, makeBlankCells(cols))
                         }
                 } else if len(s.grid) > rows {
                         // Shrink: drop blank rows first, then scroll rows off the top
@@ -215,6 +276,11 @@ func (e *vtEmu) resize(cols, rows int) {
                 if s.curX >= cols {
                         s.curX = cols - 1
                 }
+                // The DECSC slot clamps too: leaving the alternate screen
+                // after a shrink restores it verbatim, and an out-of-range
+                // saved position would write cells outside the grid.
+                s.saved.x = clamp(s.saved.x, 0, cols-1)
+                s.saved.y = clamp(s.saved.y, 0, rows-1)
         }
         e.pendingWrap = false
 }
@@ -240,7 +306,7 @@ func (e *vtEmu) pushHistory(row []vtCell) {
 // noticeRow appends a synthetic dim row to the scrollback (exit notices,
 // spawn errors): the pty stream cannot produce it, so the model writes it.
 func (e *vtEmu) noticeRow(text string) {
-        row := make([]vtCell, e.cols)
+        row := e.makeEraseCells(e.cols)
         for i, r := range text {
                 if i >= e.cols {
                         break
@@ -393,7 +459,8 @@ func (e *vtEmu) control(c byte) {
         case 0x0d: // CR
                 e.cur.curX = 0
                 e.pendingWrap = false
-        case 0x0e, 0x0f: // SO/SI charsets: ignored
+        case 0x0e, 0x0f: // SO locks G1, SI locks G0
+                e.g1Locked = c == 0x0e
         case 0x1a, 0x18: // CAN/SUB: cancel sequences
                 e.state = stGround
         }
@@ -424,10 +491,10 @@ func (e *vtEmu) escDispatch(c byte, i *int, b []byte) {
         case 'P', '^', '_', 'X': // DCS PM APC SOS: consume until ST
                 e.state = stConsumeUntilST
         case '7': // DECSC save cursor
-                e.cur.savedX, e.cur.savedY = e.cur.curX, e.cur.curY
+                e.saveCursor()
                 e.state = stGround
         case '8': // DECRSC restore
-                e.cur.curX, e.cur.curY = e.cur.savedX, e.cur.savedY
+                e.restoreCursor()
                 e.pendingWrap = false
                 e.state = stGround
         case 'D': // IND: index
@@ -443,7 +510,25 @@ func (e *vtEmu) escDispatch(c byte, i *int, b []byte) {
         case 'c': // RIS: full reset
                 e.fullReset()
                 e.state = stGround
-        case '(', ')', '*', '+', '#', '%': // charset / line-size: consume one byte
+        case '(', ')':
+                // Designate G0/G1 character set: '0' = DEC special
+                // graphics, anything else (e.g. 'B') = ASCII.
+                e.state = stGround
+                if *i+1 < len(b) {
+                        *i++
+                        if b[*i] == '0' {
+                                if c == '(' {
+                                        e.g0Dec = true
+                                } else {
+                                        e.g1Dec = true
+                                }
+                        } else if c == '(' {
+                                e.g0Dec = false
+                        } else {
+                                e.g1Dec = false
+                        }
+                }
+        case '*', '+', '#', '%': // G2/G3 designations, DECALN, UTF-8 mode: consume one byte
                 e.state = stGround
                 if *i+1 < len(b) {
                         *i++
@@ -672,9 +757,9 @@ func (e *vtEmu) csiDispatch(final byte) {
                         e.replies = append(e.replies, "\x1b[?6c"...)
                 }
         case 's': // save cursor (ANSI.SYS)
-                cur.savedX, cur.savedY = cur.curX, cur.curY
+                e.saveCursor()
         case 'u': // restore cursor
-                cur.curX, cur.curY = cur.savedX, cur.savedY
+                e.restoreCursor()
                 e.pendingWrap = false
         case 't': // window manipulation: report size queries
                 switch e.p(0, 0) {
@@ -737,22 +822,40 @@ func (e *vtEmu) setModes(params []int, private, on bool) {
                 case 25:
                         e.cursorVisible = on
                 case 47, 1047:
-                        e.switchScreen(on)
+                        // Alternate screen (47) / alternate + clear (1047):
+                        // like 1049, the entry state (cursor + SGR) is saved
+                        // and restored on exit — without this, the app's last
+                        // SGR background leaks into the shell screen (the
+                        // gray wash after a TUI closes).
+                        if on {
+                                if !e.altActive {
+                                        e.saveCursor()
+                                }
+                                e.switchScreen(true)
+                                if m == 1047 {
+                                        e.eraseDisplay(2)
+                                }
+                        } else {
+                                e.switchScreen(false)
+                                e.restoreCursor()
+                        }
                 case 1048:
                         if on {
-                                e.cur.savedX, e.cur.savedY = e.cur.curX, e.cur.curY
+                                e.saveCursor()
                         } else {
-                                e.cur.curX, e.cur.curY = e.cur.savedX, e.cur.savedY
+                                e.restoreCursor()
                                 e.pendingWrap = false
                         }
                 case 1049:
                         if on {
-                                e.cur.savedX, e.cur.savedY = e.cur.curX, e.cur.curY
+                                if !e.altActive {
+                                        e.saveCursor()
+                                }
                                 e.switchScreen(true)
                                 e.eraseDisplay(2)
                         } else {
                                 e.switchScreen(false)
-                                e.cur.curX, e.cur.curY = e.cur.savedX, e.cur.savedY
+                                e.restoreCursor()
                                 e.pendingWrap = false
                         }
                 case 2004:
@@ -813,6 +916,36 @@ func b2v(on bool) int {
 
 // switchScreen toggles between primary and alternate. The alternate screen
 // never touches the history.
+// saveCursor captures cursor position + SGR + charset (DECSC).
+func (e *vtEmu) saveCursor() {
+        s := e.cur
+        s.saved = savedCursor{x: s.curX, y: s.curY, fg: e.fg, bg: e.bg, attrs: e.attrs, g0Dec: e.g0Dec, g1Dec: e.g1Dec, g1Locked: e.g1Locked}
+}
+
+// restoreCursor restores a DECSC save (DECRSC).
+func (e *vtEmu) restoreCursor() {
+        s := e.cur
+        s.curX = clamp(s.saved.x, 0, e.cols-1)
+        s.curY = clamp(s.saved.y, 0, e.rows-1)
+        e.fg, e.bg, e.attrs = s.saved.fg, s.saved.bg, s.saved.attrs
+        e.g0Dec, e.g1Dec, e.g1Locked = s.saved.g0Dec, s.saved.g1Dec, s.saved.g1Locked
+        e.pendingWrap = false
+}
+
+// decSpecial maps DEC special-graphics runes to their Unicode glyphs.
+var decSpecial = map[rune]rune{
+        '`': '◆', 'a': '▒', 'b': '␉', 'c': '␌', 'd': '␍', 'e': '␊', 'f': '°', 'g': '±',
+        'h': '␤', 'i': '␋', 'j': '┘', 'k': '┐', 'l': '┌', 'm': '└', 'n': '┼', 'o': '⎺',
+        'p': '⎻', 'q': '─', 'r': '⎼', 's': '⎽', 't': '├', 'u': '┤', 'v': '┴', 'w': '┬',
+        'x': '│', 'y': '≤', 'z': '≥', '{': 'π', '|': '≠', '}': '£', '~': '·', '_': '\u00a0',
+}
+
+func (e *vtEmu) activeDEC() bool {
+        if e.g1Locked {
+                return e.g1Dec
+        }
+        return e.g0Dec
+}
 func (e *vtEmu) switchScreen(alt bool) {
         if alt == e.altActive {
                 return
@@ -820,10 +953,12 @@ func (e *vtEmu) switchScreen(alt bool) {
         e.altActive = alt
         if alt {
                 e.cur = &e.alt
+                // The alternate screen starts with a full scroll region;
+                // the primary's region is preserved across the switch.
+                e.cur.top, e.cur.bottom = 0, e.rows-1
         } else {
                 e.cur = &e.prim
         }
-        e.cur.top, e.cur.bottom = 0, e.rows-1
         e.pendingWrap = false
 }
 
@@ -840,6 +975,9 @@ func (e *vtEmu) fullReset() {
         e.focusMode = false
         e.syncOutput = false
         e.cursorShape = 0
+        e.g0Dec, e.g1Dec, e.g1Locked = false, false, false
+        e.fg, e.bg = defaultColor, defaultColor
+        e.attrs = 0
         e.resetScreen(&e.prim)
         e.resetScreen(&e.alt)
         e.pendingWrap = false
@@ -852,6 +990,11 @@ func (e *vtEmu) fullReset() {
 // putRune writes one rune at the cursor (DEC autowrap semantics).
 func (e *vtEmu) putRune(r rune) {
         cur := e.cur
+        if e.activeDEC() {
+                if m, ok := decSpecial[r]; ok {
+                        r = m
+                }
+        }
         w := runeWidth(r)
         if e.pendingWrap {
                 // The wrap-pending flag: the next glyph starts a new line.
@@ -911,14 +1054,14 @@ func (e *vtEmu) scrollUp() {
                 e.pushHistory(cur.grid[0])
         }
         copy(cur.grid[cur.top:cur.bottom], cur.grid[cur.top+1:cur.bottom+1])
-        cur.grid[cur.bottom] = make([]vtCell, e.cols)
+        cur.grid[cur.bottom] = e.makeEraseCells(e.cols)
 }
 
 // scrollDown scrolls the region down one row.
 func (e *vtEmu) scrollDown() {
         cur := e.cur
         copy(cur.grid[cur.top+1:cur.bottom+1], cur.grid[cur.top:cur.bottom])
-        cur.grid[cur.top] = make([]vtCell, e.cols)
+        cur.grid[cur.top] = e.makeEraseCells(e.cols)
 }
 
 // insertLine inserts a blank line at y inside the region (IL).
@@ -928,7 +1071,7 @@ func (e *vtEmu) insertLine(y int) {
                 return
         }
         copy(cur.grid[y+1:cur.bottom+1], cur.grid[y:cur.bottom])
-        cur.grid[y] = make([]vtCell, e.cols)
+        cur.grid[y] = e.makeEraseCells(e.cols)
 }
 
 // deleteLine removes the line at y inside the region (DL).
@@ -938,7 +1081,7 @@ func (e *vtEmu) deleteLine(y int) {
                 return
         }
         copy(cur.grid[y:cur.bottom], cur.grid[y+1:cur.bottom+1])
-        cur.grid[cur.bottom] = make([]vtCell, e.cols)
+        cur.grid[cur.bottom] = e.makeEraseCells(e.cols)
 }
 
 // eraseDisplay (ED): 0 cursor→end, 1 start→cursor, 2 all, 3 all + history.
@@ -951,7 +1094,7 @@ func (e *vtEmu) eraseDisplay(n int) {
                 e.eraseCells(0, 0, cur.curY, cur.curX)
         case 2, 3:
                 for i := range cur.grid {
-                        cur.grid[i] = make([]vtCell, e.cols)
+                        cur.grid[i] = e.makeEraseCells(e.cols)
                 }
                 if n == 3 {
                         e.history = nil
@@ -978,7 +1121,7 @@ func (e *vtEmu) eraseCells(r0, c0, r1, c1 int) {
         for y := r0; y <= r1 && y < e.rows; y++ {
                 row := cur.grid[y]
                 for x := c0; x <= c1 && x < e.cols; x++ {
-                        row[x] = vtCell{}
+                        row[x] = e.eraseCell()
                 }
         }
 }
@@ -996,7 +1139,7 @@ func (e *vtEmu) deleteChars(n int) {
         copy(row[x:], row[x+n:])
         tail := row[len(row)-n:]
         for i := range tail {
-                tail[i] = vtCell{}
+                tail[i] = e.eraseCell()
         }
 }
 
@@ -1012,7 +1155,7 @@ func (e *vtEmu) insertChars(n int) {
         }
         copy(row[x+n:], row[x:])
         for i := x; i < x+n; i++ {
-                row[i] = vtCell{}
+                row[i] = e.eraseCell()
         }
 }
 
@@ -1024,7 +1167,7 @@ func (e *vtEmu) eraseChars(n int) {
                 end = e.cols
         }
         for i := x; i < end; i++ {
-                cur.grid[cur.curY][i] = vtCell{}
+                cur.grid[cur.curY][i] = e.eraseCell()
         }
 }
 

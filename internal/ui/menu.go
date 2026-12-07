@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	gc "github.com/FlameInTheDark/go-gpui/color"
 	"github.com/FlameInTheDark/go-gpui/elements"
@@ -24,6 +26,14 @@ type MenuItem struct {
 	// HasCheck reserves the checkmark column; Checked draws the check.
 	HasCheck bool
 	Checked  bool
+	// Icon is a toolbar icon name shown in the leading column; rows
+	// align to an icon column when any item declares one.
+	Icon string
+	// IconColor is a "#RRGGBB" tint for the item icon ("" = dim).
+	IconColor string
+	// Sub, when non-empty, makes the item a submenu parent: hovering
+	// or pressing Right/Enter opens the nested panel.
+	Sub []MenuItem
 	// Action runs on activation (Enter or click).
 	Action func()
 }
@@ -57,6 +67,11 @@ type PopupState struct {
 	// MenuWidth. RenderPopupLayer computes it from the items so long labels
 	// and shortcuts never overflow the panel.
 	Width float32
+	// SubFor is the index of the item whose submenu is open (-1 = none).
+	SubFor int
+	// SubHover is the keyboard-hovered row inside the open submenu
+	// (-1 = none).
+	SubHover int
 }
 
 // NextEnabled returns the next selectable row index from i (wrapping), or
@@ -76,6 +91,41 @@ func (p *PopupState) NextEnabled(from int, forward bool) int {
 		}
 	}
 	return -1
+}
+
+// nextEnabledIn is NextEnabled over a bare item list (submenu rows).
+func nextEnabledIn(items []MenuItem, from int, forward bool) int {
+	if len(items) == 0 {
+		return -1
+	}
+	step := 1
+	if !forward {
+		step = -1
+	}
+	for n := 0; n < len(items); n++ {
+		i := ((from+step*n+step)%len(items) + len(items)) % len(items)
+		if !items[i].Separator && !items[i].Disabled {
+			return i
+		}
+	}
+	return -1
+}
+
+// menuItemIconColor resolves an item icon's tint: the item's hex
+// IconColor when set, else the dim menu tone (overlay when disabled).
+func menuItemIconColor(it MenuItem, t Theme) gc.Hsla {
+	if it.Disabled {
+		return t.Overlay
+	}
+	if it.IconColor != "" {
+		s := strings.TrimPrefix(it.IconColor, "#")
+		if len(s) == 6 {
+			if n, err := strconv.ParseUint(s, 16, 32); err == nil {
+				return gc.RGB(uint32(n)).Hsla()
+			}
+		}
+	}
+	return t.Dim
 }
 
 // Height estimates the popup's rendered height (for viewport clamping).
@@ -362,6 +412,12 @@ type PopupConfig struct {
 func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 	t := cfg.Theme
 	st := cfg.State
+	// Normalize submenu state (zero-value PopupStates carry SubFor 0;
+	// production creation sites seed -1, this guards the rest).
+	if st.SubFor >= 0 && (st.SubFor >= len(st.Items) || len(st.Items[st.SubFor].Sub) == 0) {
+		st.SubFor = -1
+		st.SubHover = -1
+	}
 	winW := float32(cfg.WindowSize.Width.AsF32())
 	winH := float32(cfg.WindowSize.Height.AsF32())
 
@@ -375,6 +431,13 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 	shortcutGap := float32(12)
 	measure := cfg.Measure
 	labels := make([]string, len(st.Items))
+	needsIconCol := false
+	for _, it := range st.Items {
+		if it.Icon != "" && !it.Separator {
+			needsIconCol = true
+			break
+		}
+	}
 	for i, item := range st.Items {
 		labels[i] = item.Label
 	}
@@ -386,7 +449,12 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 		if item.HasCheck {
 			need += checkChrome
 		}
-		if item.Shortcut != "" {
+		if item.Icon != "" && !item.HasCheck {
+			need += 22
+		}
+		if len(item.Sub) > 0 {
+			need += 26
+		} else if item.Shortcut != "" {
 			if measure != nil {
 				need += shortcutGap + measure(item.Shortcut)
 			} else {
@@ -457,18 +525,49 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 		TrackFocus(cfg.Focus).
 		OnKeyDown(func(ev platform.KeyDownEvent, w *gpui.Window) {
 			key := ev.Keystroke.Key
+			closeSub := func() {
+				cfg.Update(func(s *PopupState) { s.SubFor = -1; s.SubHover = -1 })
+			}
+			openSub := func(idx int) {
+				cfg.Update(func(s *PopupState) {
+					s.SubFor = idx
+					s.SubHover = nextEnabledIn(st.Items[idx].Sub, -1, true)
+				})
+			}
 			switch key {
 			case "escape":
+				if st.SubFor >= 0 {
+					closeSub()
+					w.Refresh()
+					return
+				}
 				cfg.OnClose()
 				if cfg.RestoreFocus != nil {
 					cfg.RestoreFocus(w)
 				}
 				w.Refresh()
 			case "down", "up":
-				from := st.Hover
-				next := st.NextEnabled(from, key == "down")
+				if st.SubFor >= 0 {
+					next := nextEnabledIn(st.Items[st.SubFor].Sub, st.SubHover, key == "down")
+					if next >= 0 {
+						cfg.Update(func(s *PopupState) { s.SubHover = next })
+						w.Refresh()
+					}
+					return
+				}
+				next := st.NextEnabled(st.Hover, key == "down")
 				if next >= 0 {
 					cfg.Update(func(s *PopupState) { s.Hover = next })
+					w.Refresh()
+				}
+			case "right":
+				if st.Hover >= 0 && st.Hover < len(st.Items) && len(st.Items[st.Hover].Sub) > 0 {
+					openSub(st.Hover)
+					w.Refresh()
+				}
+			case "left":
+				if st.SubFor >= 0 {
+					closeSub()
 					w.Refresh()
 				}
 			case "home":
@@ -482,8 +581,25 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 					w.Refresh()
 				}
 			case "enter":
+				if st.SubFor >= 0 && st.SubHover >= 0 && st.SubHover < len(st.Items[st.SubFor].Sub) {
+					it := st.Items[st.SubFor].Sub[st.SubHover]
+					if !it.Separator && !it.Disabled && len(it.Sub) == 0 && it.Action != nil {
+						cfg.OnClose()
+						if cfg.RestoreFocus != nil {
+							cfg.RestoreFocus(w)
+						}
+						it.Action()
+						w.Refresh()
+					}
+					return
+				}
 				if st.Hover >= 0 && st.Hover < len(st.Items) {
 					it := st.Items[st.Hover]
+					if len(it.Sub) > 0 {
+						openSub(st.Hover)
+						w.Refresh()
+						return
+					}
 					if !it.Separator && !it.Disabled && it.Action != nil {
 						cfg.OnClose()
 						if cfg.RestoreFocus != nil {
@@ -523,7 +639,18 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 			BgColor(bg).
 			CursorPointer().
 			OnClick(func(ev gpui.ClickEvent, w *gpui.Window) {
-				if item.Disabled || item.Action == nil {
+				if item.Disabled {
+					return
+				}
+				if len(item.Sub) > 0 {
+					cfg.Update(func(s *PopupState) {
+						s.SubFor = idx
+						s.SubHover = nextEnabledIn(item.Sub, -1, true)
+					})
+					w.Refresh()
+					return
+				}
+				if item.Action == nil {
 					return
 				}
 				cfg.OnClose()
@@ -534,12 +661,31 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 				w.Refresh()
 			}).
 			OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
-				if st.Hover != idx && !ev.Dragging() {
-					cfg.Update(func(s *PopupState) { s.Hover = idx })
-					w.Refresh()
+				if ev.Dragging() {
+					return
 				}
+				changed := st.Hover != idx
+				if len(item.Sub) > 0 {
+					changed = changed || st.SubFor != idx
+				} else {
+					changed = changed || st.SubFor >= 0
+				}
+				if !changed {
+					return
+				}
+				cfg.Update(func(s *PopupState) {
+					s.Hover = idx
+					if len(item.Sub) > 0 {
+						s.SubFor = idx
+						s.SubHover = nextEnabledIn(item.Sub, -1, true)
+					} else {
+						s.SubFor = -1
+						s.SubHover = -1
+					}
+				})
+				w.Refresh()
 			})
-		// Checkmark column.
+		// Checkmark / icon leading column.
 		if item.HasCheck {
 			if item.Checked {
 				row = row.Child(CheckIcon(t.Accent))
@@ -547,10 +693,18 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 				row = row.Child(elements.NewDiv().W(Px(13)).H(Px(13)))
 			}
 			row = row.Child(elements.NewDiv().W(Px(6)))
+		} else if item.Icon != "" {
+			row = row.Child(ToolbarIcon(item.Icon, menuItemIconColor(item, t)))
+			row = row.Child(elements.NewDiv().W(Px(6)))
+		} else if needsIconCol {
+			row = row.Child(elements.NewDiv().W(Px(16)))
+			row = row.Child(elements.NewDiv().W(Px(6)))
 		}
 		row = row.Child(elements.NewText(labels[idx]).WithTextColor(labelColor))
 		row = row.Child(elements.NewDiv().FlexGrow(1))
-		if item.Shortcut != "" {
+		if len(item.Sub) > 0 {
+			row = row.Child(ToolbarIcon("chevron-right", t.Dim))
+		} else if item.Shortcut != "" {
 			row = row.Child(elements.NewText(item.Shortcut).WithTextColor(t.Dim))
 		}
 		panel = panel.Child(row)
@@ -559,5 +713,179 @@ func RenderPopupLayer(cfg PopupConfig) []gpui.Element {
 	if cfg.MenuBarElement != nil {
 		layers = append(layers, cfg.MenuBarElement)
 	}
-	return append(layers, panel)
+	layers = append(layers, panel)
+	if st.SubFor >= 0 && st.SubFor < len(st.Items) && len(st.Items[st.SubFor].Sub) > 0 {
+		layers = append(layers, renderPopupSubPanel(cfg, st, t, x, y, panelW, winW, winH, measure))
+	}
+	return layers
+}
+
+// renderPopupSubPanel renders the open submenu next to its parent
+// row, flipping to the parent's left when the window edge leaves no
+// room (the same never-overflow rule as the main panel). One level
+// of nesting: rows that themselves carry a Sub render a chevron but
+// do not open deeper.
+func renderPopupSubPanel(cfg PopupConfig, st *PopupState, t Theme, px, py, pw, winW, winH float32, measure func(string) float32) gpui.Element {
+	items := st.Items[st.SubFor].Sub
+	rowChrome := float32(MenuItemPadX-4)*2 + 8 + 2
+	needFor := func(it MenuItem, label string) float32 {
+		n := rowChrome + float32(len([]rune(label)))*6
+		if measure != nil {
+			n = rowChrome + measure(label)
+		}
+		if it.HasCheck {
+			n += 19
+		} else if it.Icon != "" {
+			n += 22
+		}
+		if len(it.Sub) > 0 {
+			n += 26
+		} else if it.Shortcut != "" {
+			if measure != nil {
+				n += 12 + measure(it.Shortcut)
+			} else {
+				n += 12 + float32(len(it.Shortcut))*6
+			}
+		}
+		return n
+	}
+	subW := float32(MenuWidth)
+	for _, it := range items {
+		if it.Separator {
+			continue
+		}
+		if n := needFor(it, it.Label); n > subW {
+			subW = n
+		}
+	}
+	if subW > winW-2*float32(ContextPad) {
+		subW = winW - 2*float32(ContextPad)
+	}
+	labels := make([]string, len(items))
+	for i, it := range items {
+		label := it.Label
+		for label != "" && needFor(it, label) > subW {
+			runes := []rune(label)
+			if len(runes) <= 4 {
+				label = "…"
+				break
+			}
+			label = string(runes[:len(runes)-2]) + "…"
+		}
+		labels[i] = label
+	}
+	subH := float32(2 * MenuPadY)
+	for _, it := range items {
+		if it.Separator {
+			subH += 9
+		} else {
+			subH += MenuItemHeight
+		}
+	}
+	yOff := float32(MenuPadY)
+	for i := 0; i < st.SubFor && i < len(st.Items); i++ {
+		if st.Items[i].Separator {
+			yOff += 9
+		} else {
+			yOff += MenuItemHeight
+		}
+	}
+	subY := py + yOff - 2
+	if subY+subH > winH-float32(ContextPad) {
+		subY = winH - float32(ContextPad) - subH
+	}
+	if subY < float32(ContextPad) {
+		subY = float32(ContextPad)
+	}
+	subX := px + pw - 4
+	if subX+subW > winW-float32(ContextPad) {
+		subX = px - subW + 4
+	}
+	if subX < float32(ContextPad) {
+		subX = float32(ContextPad)
+	}
+	needsIconCol := false
+	for _, it := range items {
+		if it.Icon != "" && !it.Separator {
+			needsIconCol = true
+			break
+		}
+	}
+	panel := elements.NewDiv().
+		Absolute().Left(Px(subX)).Top(Px(subY)).
+		W(Px(subW)).
+		MaxH(Px(winH - 2*float32(ContextPad))).
+		Flex().FlexCol().
+		OverflowHidden().
+		BgColor(t.Crust).
+		Border_1().BorderColor(t.Surface1).
+		Rounded(AbsPx(6)).
+		Py(DefPx(MenuPadY)).
+		Occlude().
+		OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
+			w.StopPropagation()
+		})
+	for i, item := range items {
+		idx := i
+		if item.Separator {
+			panel = panel.Child(elements.NewDiv().H(Px(9)).Flex().ItemsCenter().Mx(Px(8)).
+				Child(elements.NewDiv().FlexGrow(1).H(Px(1)).BgColor(t.Surface1)))
+			continue
+		}
+		labelColor := t.Text
+		if item.Disabled {
+			labelColor = t.Overlay
+		}
+		bg := gc.TransparentBlack()
+		if st.SubHover == idx && !item.Disabled {
+			bg = t.Surface1
+		}
+		row := elements.NewDiv().
+			ID(elements.ButtonID(fmt.Sprintf("menu-sub-item-%d", idx))).
+			Flex().ItemsCenter().H(Px(MenuItemHeight)).Mx(Px(4)).Rounded(AbsPx(4)).
+			Px(DefPx(MenuItemPadX - 4)).
+			WhitespaceNowrap().
+			BgColor(bg).
+			CursorPointer().
+			OnClick(func(ev gpui.ClickEvent, w *gpui.Window) {
+				if item.Disabled || len(item.Sub) > 0 || item.Action == nil {
+					return
+				}
+				cfg.OnClose()
+				if cfg.RestoreFocus != nil {
+					cfg.RestoreFocus(w)
+				}
+				item.Action()
+				w.Refresh()
+			}).
+			OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
+				if !ev.Dragging() && st.SubHover != idx {
+					cfg.Update(func(s *PopupState) { s.SubHover = idx })
+					w.Refresh()
+				}
+			})
+		if item.HasCheck {
+			if item.Checked {
+				row = row.Child(CheckIcon(t.Accent))
+			} else {
+				row = row.Child(elements.NewDiv().W(Px(13)).H(Px(13)))
+			}
+			row = row.Child(elements.NewDiv().W(Px(6)))
+		} else if item.Icon != "" {
+			row = row.Child(ToolbarIcon(item.Icon, menuItemIconColor(item, t)))
+			row = row.Child(elements.NewDiv().W(Px(6)))
+		} else if needsIconCol {
+			row = row.Child(elements.NewDiv().W(Px(16)))
+			row = row.Child(elements.NewDiv().W(Px(6)))
+		}
+		row = row.Child(elements.NewText(labels[idx]).WithTextColor(labelColor))
+		row = row.Child(elements.NewDiv().FlexGrow(1))
+		if len(item.Sub) > 0 {
+			row = row.Child(ToolbarIcon("chevron-right", t.Dim))
+		} else if item.Shortcut != "" {
+			row = row.Child(elements.NewText(item.Shortcut).WithTextColor(t.Dim))
+		}
+		panel = panel.Child(row)
+	}
+	return panel
 }

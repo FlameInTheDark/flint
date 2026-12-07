@@ -63,6 +63,7 @@ func RenderHexPane(cfg HexConfig) gpui.Element {
 	if adv <= 0 {
 		adv = 8
 	}
+	idSuffix := fmt.Sprintf("-%p", b)
 
 	total := b.HexRowCount()
 	visible := int(cfg.ViewportH / lineH)
@@ -191,7 +192,7 @@ func RenderHexPane(cfg HexConfig) gpui.Element {
 	}
 
 	pane := elements.NewDiv().
-		ID(elements.ButtonID("hex-pane")).
+		ID(elements.ButtonID("hex-pane" + idSuffix)).
 		Flex().FlexCol().Flex1().Relative().OverflowHidden().
 		BgColor(t.EditorBg).
 		TrackFocus(cfg.Focus).
@@ -278,7 +279,7 @@ func RenderHexPane(cfg HexConfig) gpui.Element {
 			w.Refresh()
 		}
 		scrollbar := elements.NewDiv().
-			ID(elements.ButtonID("hex-vscroll")).
+			ID(elements.ButtonID("hex-vscroll" + idSuffix)).
 			Absolute().Right(ui.Px(2)).Top(ui.Px(24)).Bottom(ui.Px(0)).
 			W(ui.Px(6)).
 			OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {

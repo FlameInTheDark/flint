@@ -78,7 +78,12 @@ func TestCompletionPopupLayout(t *testing.T) {
 					for px := x + 12; px < x+int(row.Bounds.Size.Width.AsF32())/2; px++ {
 						p := (py*img.Width + px) * 4
 						r, g, b := int(img.Pixels[p]), int(img.Pixels[p+1]), int(img.Pixels[p+2])
-						if px < x+30 && r > 120 && b > g+10 && r > g+10 {
+						// Icon ink is hue-agnostic across themes: the
+						// completion kind icon paints in an accent-ish
+						// color (pink under Catppuccin-derived palettes,
+						// blue under IntelliJ Dark) ΓÇö either saturated
+						// direction counts, a gray/background pixel doesn't.
+						if px < x+30 && ((r > 120 && b > g+10 && r > g+10) || (b > 150 && b > r+20)) {
 							iconInk++
 						}
 						if px >= x+39 && r > 150 && g > 150 && b > 150 {

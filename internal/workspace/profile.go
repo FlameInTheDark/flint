@@ -625,7 +625,7 @@ func renderProfile(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) g
         }
         return elements.NewDiv().ID(elements.ButtonID("profile-panel")).Flex().FlexCol().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).
                 BgColor(t.EditorBg).BorderT_1().BorderColor(t.Surface1).
-                Child(renderDockResize("profile-resize", t, func(y float32, win *gpui.Window) {
+                Child(renderDockResize("profile-resize", t, &ws.gripDrag, func(y float32, win *gpui.Window) {
                         update(func(s *Workspace) { s.SetTermHeight(y) })
                         win.Refresh()
                 })).
@@ -742,7 +742,7 @@ func (ws *Workspace) openCapturePrompt(update updateFn, w *gpui.Window) {
 func openProfileMenuAt(ws *Workspace, update updateFn, w *gpui.Window, items []ui.MenuItem, pos geometry.Point[geometry.Pixels]) {
         update(func(s *Workspace) {
                 s.Menu.Open = -1
-                s.Popup = &ui.PopupState{Items: items, X: float32(pos.X.AsF32()), Y: float32(pos.Y.AsF32()), Hover: -1}
+                s.Popup = &ui.PopupState{Items: items, X: float32(pos.X.AsF32()), Y: float32(pos.Y.AsF32()), Hover: -1, SubFor: -1, SubHover: -1}
         })
         w.Focus(ws.FocusPopup)
         w.Refresh()

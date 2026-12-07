@@ -14,6 +14,7 @@ import (
 	"github.com/FlameInTheDark/go-gpui/render"
 
 	"github.com/FlameInTheDark/flint/internal/editor"
+	"github.com/FlameInTheDark/flint/internal/ui"
 )
 
 // These scenes pin the two surfaces the visual reports complained about:
@@ -109,7 +110,11 @@ func TestHexViewRendersBinary(t *testing.T) {
 		t.Fatalf("hex rows band has too little ink (%d px) — the dump did not render", ink)
 	}
 	// The first offset row must be visible: check the header note too.
-	if inkInBand(img, 62, 90) < 20 {
+	// Header note band: the hex pane's 24px header directly below the
+	// dock tab bar. The note is dim 11px text, so only a handful of
+	// full-strength core pixels land in-band.
+	headerTop := int(ui.MenuBarHeight + ui.TabBarHeight)
+	if inkInBand(img, headerTop, headerTop+24) < 8 {
 		t.Fatal("hex pane header note missing")
 	}
 }

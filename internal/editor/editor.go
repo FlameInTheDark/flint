@@ -90,6 +90,10 @@ type PaneConfig struct {
         Find *FindState
         // Focus is the editor's keyboard focus handle.
         Focus gpui.FocusHandle
+        // ReadOnly blocks text-changing edits (typing, paste, smart
+        // pairs) while keeping cursor movement and selection working
+        // (the API response viewer).
+        ReadOnly bool
         // OnEdit applies a buffer mutation (the caller wraps its update).
         OnEdit func(f func(*Buffer))
         // OnScroll scrolls by whole lines (positive = down). Snap paths:
@@ -463,7 +467,23 @@ func RenderPane(cfg PaneConfig) gpui.Element {
         }
 
         // Local helpers operating through the update callback.
-        edit := func(f func(*Buffer)) { cfg.OnEdit(f) }
+        // Per-buffer element-ID suffix: split panes must not share hitbox
+        // keys (pointer capture matches by key, so a click in one pane
+        // would otherwise fire the other's handlers too).
+        idSuffix := fmt.Sprintf("-%p", buf)
+        edit := func(f func(*Buffer)) {
+                if cfg.ReadOnly {
+                        rev := buf.Revision
+                        cur, anc := buf.Cursor, buf.Anchor
+                        cfg.OnEdit(f)
+                        if buf.Revision != rev {
+                                buf.Undo()
+                                buf.Cursor, buf.Anchor = cur, anc
+                        }
+                        return
+                }
+                cfg.OnEdit(f)
+        }
 
         // ---------------------------------------------------------------------------
         // Horizontal geometry: the code column pans wide lines like any
@@ -513,6 +533,27 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                 if len(lines) == 0 {
                         return 0, false
                 }
+                // Rows inside kit-mounted subtrees may have no recorded bounds
+                // (ElementBounds returns zero): fall back to the listener
+                // hitbox top minus the fractional pan.
+                if b0 := w.ElementBounds(lines[0].row); b0.Size.Width.AsF32() == 0 && b0.Size.Height.AsF32() == 0 {
+                        hb, ok := w.ListenerHitbox()
+                        if !ok {
+                                return 0, false
+                        }
+                        topY := hb.Bounds.Origin.Y.AsF32() - frac*lineH
+                        idx := int(math.Floor(float64((y.AsF32() - topY) / lineH)))
+                        if !extrapolate && (idx < 0 || idx >= len(rows)) {
+                                return 0, false
+                        }
+                        if idx < 0 {
+                                idx = 0
+                        }
+                        if idx >= len(rows) {
+                                idx = len(rows) - 1
+                        }
+                        return rows[idx], true
+                }
                 slot := sort.Search(len(lines), func(i int) bool {
                         return y < w.ElementBounds(lines[i].row).Bottom()
                 })
@@ -537,7 +578,12 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                         l := lines[rowIdx]
                         if l.element != nil {
                                 if shaped := l.element.Layout(); shaped != nil {
-                                        return l, shaped, w.ElementBounds(l.element).Origin.X.AsF32()
+                                        // Kit-mounted subtrees may lack recorded bounds: fall back
+                                        // to the caller's hitbox-derived origin (scroll applied).
+                                        if b := w.ElementBounds(l.element); b.Size.Width.AsF32() > 0 || b.Size.Height.AsF32() > 0 {
+                                                return l, shaped, b.Origin.X.AsF32()
+                                        }
+                                        return l, shaped, fallbackX + visualOriginShift(shaped).AsF32()
                                 }
                         }
                 }
@@ -739,7 +785,7 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                                         W(ui.Px(FoldGutterW)).H(ui.Px(FoldGutterW)).
                                         Rounded(ui.AbsPx(4)).
                                         Flex().ItemsCenter().JustifyCenter().
-                                        ID(elements.ButtonID(fmt.Sprintf("fold-chev-%d", start))).
+                                        ID(elements.ButtonID(fmt.Sprintf("fold-chev-%d%s", start, idSuffix))).
                                         CursorPointer().
                                         Hover(func(s *style.StyleRefinement) { s.BgColor(t.Surface1) }).
                                         TooltipBuilder(ui.Tooltip(tip)).
@@ -860,7 +906,7 @@ func RenderPane(cfg PaneConfig) gpui.Element {
         // the whole gesture, so drag-selection keeps extending while the
         // cursor moves over the gutter, the rail or past the window edges.
         code := elements.NewDiv().
-                ID(elements.ButtonID("editor-code")).
+                ID(elements.ButtonID("editor-code" + idSuffix)).
                 Flex().FlexCol().Flex1().Relative().
                 CursorText(). // the code text surface gets the I-beam caret cursor
                 OverflowHidden()
@@ -968,7 +1014,7 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                         }
                         start := f.Start
                         phEl := elements.NewDiv().
-                                ID(elements.ButtonID(fmt.Sprintf("fold-ph-%d", start))).
+                                ID(elements.ButtonID(fmt.Sprintf("fold-ph-%d%s", start, idSuffix))).
                                 Flex().ItemsCenter().CursorPointer().
                                 TooltipBuilder(ui.Tooltip("Unfold")).
                                 OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
@@ -1038,11 +1084,13 @@ func RenderPane(cfg PaneConfig) gpui.Element {
         if maxScrollX > 0 {
                 codeArea = codeArea.Child(renderHScrollBar(hScrollBarConfig{
                         Theme:     t,
+                        IDSuffix:  idSuffix,
                         TrackW:    codeW,
                         ContentW:  contentW,
                         ViewportW: codeW,
                         ScrollX:   scrollX,
                         MaxScroll: maxScrollX,
+                        Drag: cfg.MinimapDrag,
                         OnSeek: func(target float32) {
                                 if cfg.OnScrollX != nil {
                                         cfg.OnScrollX(target - scrollX)
@@ -1087,7 +1135,7 @@ func RenderPane(cfg PaneConfig) gpui.Element {
         // The pane
         // ---------------------------------------------------------------------------
         pane := elements.NewDiv().
-                ID(elements.ButtonID("editor-pane")).
+                ID(elements.ButtonID("editor-pane" + idSuffix)).
                 Flex().Flex1().Relative().
                 // The pane clips its own rows and takes the available height (basis 0):
                 // its content must never inflate the flex chain above it.
@@ -1128,6 +1176,14 @@ func RenderPane(cfg PaneConfig) gpui.Element {
                 if ev.Button != platform.ButtonLeft {
                         return
                 }
+                // Clicking into the code focuses the pane (TrackFocus
+                // alone does not steal focus on click — embedded panes
+                // such as the API body editor received cursor placement
+                // but keyboard input kept going to the previously
+                // focused field, e.g. the URL bar).
+                if cfg.Focus.IsValid() {
+                        w.Focus(cfg.Focus)
+                }
                 if (ev.Modifiers.Control || ev.Modifiers.Platform) && cfg.OnDefinition != nil {
                         if off, ok := positionToSymbol(ev.Position, w); ok {
                                 cfg.OnDefinition(off)
@@ -1159,6 +1215,11 @@ func RenderPane(cfg PaneConfig) gpui.Element {
         }).
                 OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
                         if !ev.Dragging() {
+                                return
+                        }
+                        // A gpui drag in flight (e.g. dragging a dock tab across
+                        // the pane) must not extend the text selection.
+                        if w.ActiveDrag() != nil {
                                 return
                         }
                         off := positionToOffset(ev.Position, w)
@@ -1198,12 +1259,14 @@ type Span struct {
 // hScrollBarConfig configures the horizontal scrollbar under the code.
 type hScrollBarConfig struct {
         Theme     ui.Theme
+        IDSuffix  string
         TrackW    float32
         ViewportW float32
         ContentW  float32
         ScrollX   float32
         MaxScroll float32
         OnSeek    func(targetX float32)
+        Drag      *MinimapDragState // own-press latch shared with the rail (nil = legacy)
 }
 
 // renderHScrollBar builds the wide-line scrollbar: a full-width track with
@@ -1237,7 +1300,7 @@ func renderHScrollBar(cfg hScrollBarConfig) gpui.Element {
                 cfg.OnSeek(ratio * cfg.MaxScroll)
         }
         track := elements.NewDiv().
-                ID(elements.ButtonID("hscroll")).
+                ID(elements.ButtonID("hscroll" + cfg.IDSuffix)).
                 H(ui.Px(HScrollHeight)).Relative().
                 BgColor(t.Surface).
                 OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
@@ -1250,12 +1313,25 @@ func renderHScrollBar(cfg hScrollBarConfig) gpui.Element {
                                 // scrollbar): dragging off the track keeps seeking
                                 // and cannot start a text selection in the pane.
                                 w.CapturePointer(hb.ID)
+                                if cfg.Drag != nil {
+                                        cfg.Drag.Active = true
+                                }
                         }
                         w.StopPropagation()
                         w.Refresh()
                 }).
                 OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
                         if !ev.Dragging() {
+                                if cfg.Drag != nil {
+                                        cfg.Drag.Active = false
+                                }
+                                return
+                        }
+                        if cfg.Drag != nil && !cfg.Drag.Active {
+                                return
+                        }
+                        // Not while a gpui drag (dock tab drag) owns the pointer.
+                        if w.ActiveDrag() != nil {
                                 return
                         }
                         if hb, ok := w.ListenerHitbox(); ok {
@@ -1265,6 +1341,9 @@ func renderHScrollBar(cfg hScrollBarConfig) gpui.Element {
                         w.Refresh()
                 }).
                 OnMouseUp(func(ev platform.MouseUpEvent, w *gpui.Window) {
+                        if cfg.Drag != nil {
+                                cfg.Drag.Active = false
+                        }
                         w.ReleasePointer()
                         w.Refresh()
                 }).
@@ -1346,6 +1425,7 @@ func (cfg railConfig) seek(target int) {
 }
 
 func renderRail(cfg railConfig) gpui.Element {
+        idSuffix := fmt.Sprintf("-%p", cfg.Buf)
         t := cfg.Theme
         buf := cfg.Buf
         total := buf.LineCount()
@@ -1445,7 +1525,7 @@ func renderRail(cfg railConfig) gpui.Element {
                 bg: t.EditorBg, scale: (MinimapWidth - 8) / max(float32(buf.MaxLineCols()), 40)}
 
         minimap := elements.NewDiv().
-                ID(elements.ButtonID("minimap")).
+                ID(elements.ButtonID("minimap" + idSuffix)).
                 Flex().FlexCol().Flex1().Relative().
                 OverflowHidden().
                 OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
@@ -1483,6 +1563,14 @@ func renderRail(cfg railConfig) gpui.Element {
                 }).
                 OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
                         if !ev.Dragging() {
+                                drag.Active = false
+                                return
+                        }
+                        if !drag.Active {
+                                return
+                        }
+                        // Not while a gpui drag (dock tab drag) owns the pointer.
+                        if w.ActiveDrag() != nil {
                                 return
                         }
                         if hb, ok := w.ListenerHitbox(); ok {
@@ -1650,7 +1738,7 @@ func renderRail(cfg railConfig) gpui.Element {
                 cfg.seek(int(ratio * float32(maxScrollLines)))
         }
         vscroll := elements.NewDiv().
-                ID(elements.ButtonID("vscroll")).
+                ID(elements.ButtonID("vscroll" + idSuffix)).
                 Flex().W(ui.Px(VScrollWidth)).FlexShrink(0).Relative().
                 BgColor(t.Surface).
                 OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
@@ -1659,6 +1747,7 @@ func renderRail(cfg railConfig) gpui.Element {
                         }
                         if hb, ok := w.ListenerHitbox(); ok {
                                 seekV(ev.Position.Y.AsF32() - float32(hb.Bounds.Origin.Y))
+                                drag.Active = true
                                 // Pointer capture keeps the drag on the scrollbar:
                                 // moves off the track still steer the thumb (the
                                 // captured hitbox stays hovered) while the pane's
@@ -1672,6 +1761,14 @@ func renderRail(cfg railConfig) gpui.Element {
                 }).
                 OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
                         if !ev.Dragging() {
+                                drag.Active = false
+                                return
+                        }
+                        if !drag.Active {
+                                return
+                        }
+                        // Not while a gpui drag (dock tab drag) owns the pointer.
+                        if w.ActiveDrag() != nil {
                                 return
                         }
                         if hb, ok := w.ListenerHitbox(); ok {
@@ -1681,6 +1778,7 @@ func renderRail(cfg railConfig) gpui.Element {
                         w.Refresh()
                 }).
                 OnMouseUp(func(ev platform.MouseUpEvent, w *gpui.Window) {
+                        drag.Active = false
                         w.ReleasePointer()
                         w.Refresh()
                 }).
@@ -1888,7 +1986,7 @@ func offsetInSelection(b *Buffer, off int) bool {
 func PaletteOfTheme(t ui.Theme) Palette { return paletteOf(t) }
 
 func paletteOf(t ui.Theme) Palette {
-        return Palette{
+	p := Palette{
                 Keyword:  t.Mauve,
                 Type:     t.Peach,
                 String:   t.Green,
@@ -1906,4 +2004,25 @@ func paletteOf(t ui.Theme) Palette {
                 Brackets:     [6]gc.Hsla{t.Sky, t.Peach, t.Mauve, t.Green, t.Yellow, t.Red},
                 BracketMatch: t.Surface2,
         }
+	// Explicit syntax tokens (IntelliJ themes) win field by field; a
+	// transparent token keeps the semantic derivation above.
+	s := t.Syntax
+	pick := func(dst *gc.Hsla, override gc.Hsla) {
+		if !override.IsTransparent() {
+			*dst = override
+		}
+	}
+	pick(&p.Keyword, s.Keyword)
+	pick(&p.Type, s.Type)
+	pick(&p.String, s.String)
+	pick(&p.Comment, s.Comment)
+	pick(&p.Number, s.Number)
+	pick(&p.Function, s.Function)
+	pick(&p.Field, s.Field)
+	pick(&p.Todo, s.Todo)
+	pick(&p.BracketMatch, s.BracketMatch)
+	if !s.Brackets[0].IsTransparent() {
+		p.Brackets = s.Brackets
+	}
+	return p
 }

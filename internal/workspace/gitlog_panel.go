@@ -70,7 +70,7 @@ func renderGitLog(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) gp
 		// re-anchors the bottom dock's height, exactly like the
 		// terminal/problems/todos/debug panels (the strip mounts as
 		// the first flex child so it is hit-tested before the toolbar).
-		Child(renderDockResize("gitlog-resize", t, func(y float32, w *gpui.Window) {
+		Child(renderDockResize("gitlog-resize", t, &ws.gripDrag, func(y float32, w *gpui.Window) {
 			update(func(s *Workspace) { s.SetTermHeight(y) })
 			w.Refresh()
 		}))
@@ -599,7 +599,7 @@ func renderGitLogFiles(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Windo
 func openGitLogMenu(ws *Workspace, update updateFn, w *gpui.Window, items []ui.MenuItem, pos geometry.Point[geometry.Pixels]) {
 	update(func(s *Workspace) {
 		s.Menu.Open = -1
-		s.Popup = &ui.PopupState{Items: items, X: float32(pos.X.AsF32()), Y: float32(pos.Y.AsF32()), Hover: -1}
+		s.Popup = &ui.PopupState{Items: items, X: float32(pos.X.AsF32()), Y: float32(pos.Y.AsF32()), Hover: -1, SubFor: -1, SubHover: -1}
 	})
 	w.Focus(ws.FocusPopup)
 	w.Refresh()

@@ -26,6 +26,23 @@ const (
 	KindImage BufferKind = 2
 	// KindDiff is a read-only comparison tab provided by the workspace.
 	KindDiff BufferKind = 3
+	// KindSQLConsole is the database tool window's query console tab:
+	// the buffer itself holds the editable SQL text (highlighted as
+	// "sql"); execution state lives in the workspace, keyed by buffer.
+	KindSQLConsole BufferKind = 4
+	// KindDBData is a database object tab (table data editor / DDL /
+	// key viewer). The buffer is a shell; grid state lives workspace-side.
+	KindDBData BufferKind = 5
+	// KindAPIRequest is an HTTP request tab (Postman/Bruno style). The
+	// buffer is a shell backed by a .bru file; editor state lives
+	// workspace-side and Save writes the .bru file.
+	KindAPIRequest BufferKind = 6
+	// KindDBExplorer is the Database tool window as a full editor tab
+	// (schema tree + detail pane); state lives in the workspace dbState.
+	KindDBExplorer BufferKind = 7
+	// KindAPIExplorer is the API client collections browser as a full
+	// editor tab (collections tree + request summary/history).
+	KindAPIExplorer BufferKind = 8
 )
 
 // Buffer is an editable text buffer. Offsets are byte offsets into the

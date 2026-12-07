@@ -67,6 +67,22 @@ func newTestTerminal(t *testing.T) *terminal.Terminal {
 	return term
 }
 
+// TestTerminalWideGlyphAlignment renders wide (CJK/emoji) and
+// box-drawing glyphs: per-cell positioning must keep following text
+// cell-aligned (no drift after a wide glyph, no patches over text).
+func TestTerminalWideGlyphAlignment(t *testing.T) {
+	hp, handle, cx := openTerminalScene(t)
+	ws := handle.View.Read(cx)
+	ws.Term.Inject("你好world 世界🎉end\r\n┌─┬─┐\r\n│a│b│\r\n└─┴─┘\r\n┃x┃y┃\r\n┏━━┓\r\n")
+	handle.Window.Draw()
+	shot(t, hp, "/tmp/render", "terminal_wide_glyphs.png")
+	pngBytes, err := hp.LastWindow().PNG()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanBrightRowArtifact(t, pngBytes)
+}
+
 func shot(t *testing.T, hp *headless.Platform, dir, name string) {
 	t.Helper()
 	hw := hp.LastWindow()

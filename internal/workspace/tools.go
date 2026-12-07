@@ -9,6 +9,7 @@ import (
         "github.com/FlameInTheDark/flint/internal/editor"
         "github.com/FlameInTheDark/flint/internal/ui"
         "github.com/FlameInTheDark/go-gpui/elements"
+	"github.com/FlameInTheDark/go-gpui/geometry"
         "github.com/FlameInTheDark/go-gpui/gpui"
         "github.com/FlameInTheDark/go-gpui/platform"
         "github.com/FlameInTheDark/go-gpui/style"
@@ -179,6 +180,111 @@ func (ws *Workspace) selectLeftTool(kind string, update updateFn, w *gpui.Window
         ws.ShowTree = false
 }
 
+// rightRailWidth is the width reserved for the right tool rail (the
+// Database/API buttons live there so their explorers can open as full
+// editor tabs without crowding the left project panel).
+func (ws *Workspace) rightRailWidth() float32 {
+	if ws.tools.rail {
+		return toolRailWidth
+	}
+	return 0
+}
+
+// explorerTabIndex finds the open explorer tab of a kind, or -1.
+func (ws *Workspace) explorerTabIndex(kind editor.BufferKind) int {
+	for i, b := range ws.Buffers {
+		if b.Kind == kind {
+			return i
+		}
+	}
+	return -1
+}
+
+// toggleDBExplorerTab flips the Database RIGHT panel (IntelliJ-style
+// structure dock): tree on top, selected-object detail below.
+func (ws *Workspace) toggleDBExplorerTab(update updateFn, w *gpui.Window) {
+	ws.db.panelOpen = !ws.db.panelOpen
+	if ws.db.panelOpen {
+		ws.ensureDBProfiles()
+	}
+	if w != nil {
+		w.Refresh()
+	}
+}
+
+// toggleAPIExplorerTab opens/focuses the API explorer tab, or closes
+// it when it is already the active tab.
+func (ws *Workspace) toggleAPIExplorerTab(update updateFn, w *gpui.Window) {
+	ws.ensureAPIAutoCollection()
+	kind := editor.KindAPIExplorer
+	if idx := ws.explorerTabIndex(kind); idx >= 0 {
+		if ws.Active == idx {
+			ws.CloseEditor()
+		} else {
+			ws.Active = idx
+			ws.lastActiveBuf = nil
+		}
+	} else {
+		ws.openAPIExplorerTab()
+	}
+	if w != nil {
+		w.Focus(ws.FocusEditor)
+		w.Refresh()
+	}
+}
+
+// openDBExplorerTab shows the Database right panel (call inside an update).
+func (ws *Workspace) openDBExplorerTab() {
+	ws.db.panelOpen = true
+	ws.ensureDBProfiles()
+}
+
+// openAPIExplorerTab creates the API explorer tab if absent and
+// activates it (call inside an update).
+func (ws *Workspace) openAPIExplorerTab() {
+	ws.ensureAPIState()
+	if idx := ws.explorerTabIndex(editor.KindAPIExplorer); idx >= 0 {
+		ws.Active = idx
+		return
+	}
+	ws.ensureAPITabs()
+	buf := editor.NewBuffer("", "API Client", "")
+	buf.Kind = editor.KindAPIExplorer
+	ws.addBuffer(buf)
+	ws.apiTabs[buf] = &apiTabState{subTab: "explorer", respSub: "body", respPretty: true, respScroll: elements.NewScrollHandle()}
+}
+
+// renderRightRail builds the right-edge tool rail (Database / API
+// Client buttons opening their explorer tabs).
+func renderRightRail(ws *Workspace, t ui.Theme, update updateFn) gpui.Element {
+	height := max(0, ws.WindowSize.Height.AsF32()-ws.chromeTop()-ui.StatusHeight)
+	rail := elements.NewDiv().Flex().FlexCol().ItemsCenter().W(ui.Px(toolRailWidth)).H(ui.Px(height)).FlexShrink(0).MinH_0().
+		OverflowYScroll().Py(ui.DefPx(4)).BgColor(t.Crust).BorderL_1().BorderColor(t.Surface1)
+	btn := func(id, label string, active bool, run func(*gpui.Window)) *elements.Div {
+		color := t.Dim
+		b := elements.NewDiv().ID(elements.ButtonID("tool-" + id)).Flex().FlexShrink(0).ItemsCenter().JustifyCenter().
+			W(ui.Px(30)).H(ui.Px(30)).Rounded(ui.AbsPx(5)).TooltipBuilder(ui.Tooltip(label)).CursorPointer().
+			Hover(func(s *style.StyleRefinement) { s.BgColor(t.Surface2) }).
+			OnClick(func(_ gpui.ClickEvent, w *gpui.Window) { run(w); w.Refresh() })
+		if active {
+			b = b.BgColor(t.Surface2)
+			color = t.Accent
+		}
+		return b.Child(ui.ToolbarIcon(id, color))
+	}
+	isActive := func(kind editor.BufferKind) bool {
+		idx := ws.explorerTabIndex(kind)
+		return idx >= 0 && ws.Active == idx
+	}
+	return rail.
+		Child(btn("database", "Database · structure (Ctrl+Shift+D)", ws.db.panelOpen, func(w *gpui.Window) {
+			update(func(s *Workspace) { s.toggleDBExplorerTab(update, w) })
+		})).
+		Child(btn("api", "API client · collections (Ctrl+Shift+I)", isActive(editor.KindAPIExplorer), func(w *gpui.Window) {
+			update(func(s *Workspace) { s.toggleAPIExplorerTab(update, w) })
+		}))
+}
+
 func (ws *Workspace) toggleTodos(update updateFn, w *gpui.Window) {
         ws.ShowTodos = !ws.ShowTodos
         if ws.ShowTodos {
@@ -224,6 +330,7 @@ func renderToolRail(ws *Workspace, t ui.Theme, update updateFn, project func(*gp
                 Child(icon("vulns", "Vulnerabilities · govulncheck", ws.ShowVulns, bottom(func(s *Workspace, _ *gpui.Window) { s.toggleVulns() }))).
                 Child(icon("profile", "Profiler · pprof", ws.ShowProfile, bottom(func(s *Workspace, _ *gpui.Window) { s.toggleProfile() }))).
                 Child(icon("gitlog", "Git Log · history and branches", ws.ShowGitLog, bottom(func(s *Workspace, w *gpui.Window) { s.toggleGitLog(update, w) })))
+
         dockCount := 7
         if ws.GoTask != nil {
                 dockTools.Child(icon("output", "Go task output", ws.ShowGoOutput, bottom(func(s *Workspace, _ *gpui.Window) { s.toggleGoOutput() })))
@@ -237,7 +344,7 @@ func renderToolRail(ws *Workspace, t ui.Theme, update updateFn, project func(*gp
         return rail.Child(sideTools).Child(elements.NewDiv().H(ui.Px(spacer)).FlexShrink(0)).Child(dockTools)
 }
 
-func renderLeftTool(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) gpui.Element {
+func renderLeftTool(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window, openContext func([]ui.MenuItem, geometry.Point[geometry.Pixels])) gpui.Element {
         kind := ws.tools.left
         var panel *elements.Div
         if kind == "git" {
@@ -256,15 +363,16 @@ func renderLeftTool(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) 
                                 if hb, ok := w.ListenerHitbox(); ok {
                                         w.CapturePointer(hb.ID)
                                         w.StopPropagation()
+                                        ws.gripDrag.press()
                                 }
                         }
                 }).OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
-                if ev.Dragging() {
+                if ws.gripDrag.owns(ev.Dragging()) {
                         update(func(s *Workspace) { s.SetTreeWidth(ev.Position.X.AsF32()) })
                         w.Refresh()
                         w.StopPropagation()
                 }
-        }).OnMouseUp(func(_ platform.MouseUpEvent, w *gpui.Window) { w.ReleasePointer(); w.Refresh() }))
+        }).OnMouseUp(func(_ platform.MouseUpEvent, w *gpui.Window) { ws.gripDrag.release(); w.ReleasePointer(); w.Refresh() }))
         return panel
 }
 
@@ -277,7 +385,7 @@ func renderTodos(ws *Workspace, t ui.Theme, update updateFn, w *gpui.Window) gpu
         return elements.NewDiv().ID(elements.ButtonID("todos-panel")).Flex().FlexCol().H(ui.Px(ws.effectiveTermHeight())).FlexShrink(0).BgColor(t.EditorBg).BorderT_1().BorderColor(t.Surface1).
                 // Shared dock resize strip: dragging the top edge re-anchors the
                 // bottom dock's height (the terminal dock's edge behavior).
-                Child(renderDockResize("todos-resize", t, func(y float32, w *gpui.Window) {
+                Child(renderDockResize("todos-resize", t, &ws.gripDrag, func(y float32, w *gpui.Window) {
                         update(func(s *Workspace) { s.SetTermHeight(y) })
                         w.Refresh()
                 })).

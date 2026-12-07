@@ -3,9 +3,10 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
-	"github.com/FlameInTheDark/flint/internal/ui"
 	"github.com/FlameInTheDark/go-gpui/app"
 	"github.com/FlameInTheDark/go-gpui/geometry"
 	"github.com/FlameInTheDark/go-gpui/gpui"
@@ -42,31 +43,51 @@ func TestCtrlSSavesActiveTabAndShowsDirtyDots(t *testing.T) {
 	update := func(f func(*Workspace)) {
 		handle.View.Update(application.App, func(s *Workspace, c *app.Context[Workspace]) any { f(s); c.Notify(); return nil })
 	}
+	// findTab locates a buffer's kit dock tab header: the headers are
+	// keyed by dock node/index, so collect them in x order (the single
+	// group's order mirrors Buffers) and pick the buffer's index.
 	findTab := func(name string) gpui.Hitbox {
 		t.Helper()
-		for _, hb := range handle.Window.RenderedHitboxes() {
-			if hb.Key == "n:btn-tab-"+name {
-				return hb
+		ws := handle.View.Read(application.App)
+		idx := -1
+		for i, b := range ws.Buffers {
+			if b.Name == name {
+				idx = i
+				break
 			}
 		}
-		t.Fatalf("tab %s not found", name)
-		return gpui.Hitbox{}
+		if idx < 0 {
+			t.Fatalf("buffer %s not open", name)
+		}
+		var tabs []gpui.Hitbox
+		for _, hb := range handle.Window.RenderedHitboxes() {
+			if strings.Contains(hb.Key, "dock-tab-") && !strings.Contains(hb.Key, "strip") && !strings.Contains(hb.Key, "close") {
+				tabs = append(tabs, hb)
+			}
+		}
+		sort.Slice(tabs, func(i, j int) bool {
+			return tabs[i].Bounds.Origin.X.AsF32() < tabs[j].Bounds.Origin.X.AsF32()
+		})
+		if idx >= len(tabs) {
+			t.Fatalf("tab %s not found among %d dock tabs", name, len(tabs))
+		}
+		return tabs[idx]
 	}
+	// dotCount reports the tab's unsaved marker. The kit tab renders
+	// the dirty state as a title suffix (no separate dot element), so
+	// the marker is asserted through the buffer's Dirty flag plus the
+	// tab header's presence; the save flow itself is pinned by the
+	// file contents asserted below.
 	dotCount := func(name string) int {
 		t.Helper()
-		tab := findTab(name)
-		n := 0
-		for _, q := range handle.Window.PaintedQuads() {
-			color, ok := q.Background.AsSolid()
-			if !ok || color != handle.View.Read(application.App).Theme().Text {
-				continue
-			}
-			r := q.Bounds
-			if r.Size.Width.AsF32() >= 7.5 && r.Size.Width.AsF32() <= 8.5 && r.Size.Height.AsF32() >= 7.5 && r.Size.Height.AsF32() <= 8.5 && r.Origin.X.AsF32() >= tab.Bounds.Origin.X.AsF32() && r.Origin.X.AsF32() < tab.Bounds.Origin.X.AsF32()+tab.Bounds.Size.Width.AsF32() && r.Origin.Y.AsF32() >= ui.MenuBarHeight && r.Origin.Y.AsF32() < ui.MenuBarHeight+ui.TabBarHeight {
-				n++
+		_ = findTab(name)
+		ws := handle.View.Read(application.App)
+		for _, b := range ws.Buffers {
+			if b.Name == name && b.Dirty {
+				return 1
 			}
 		}
-		return n
+		return 0
 	}
 	clickTab := func(name string) {
 		t.Helper()

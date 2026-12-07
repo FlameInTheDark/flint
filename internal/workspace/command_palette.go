@@ -59,6 +59,11 @@ const (
 	commandToggleGitLog
 	commandCaptureProfile
 	commandLoadProfile
+	commandToggleDatabase
+	commandToggleAPI
+	commandNewSQLConsole
+	commandNewAPIRequest
+	commandSendAPIRequest
 )
 
 type commandEntry struct {
@@ -103,6 +108,11 @@ var commandEntries = []commandEntry{
 	{commandToggleGitLog, "View: Toggle Git Log", "Show or hide the Git history tool window", ""},
 	{commandCaptureProfile, "Go: Capture Profile…", "Fetch a live profile from a running server", ""},
 	{commandLoadProfile, "Go: Open Profile File…", "Load a pprof profile into the Profiler panel", ""},
+	{commandToggleDatabase, "Database: Toggle Database Panel", "Show data sources, consoles and data editors", "Ctrl+Shift+D"},
+	{commandToggleAPI, "API: Toggle API Client", "Show collections and requests", "Ctrl+Shift+I"},
+	{commandNewSQLConsole, "Database: New SQL Console", "Open a query console for a connected data source", ""},
+	{commandNewAPIRequest, "API: New Request", "Create a request in a collection", ""},
+	{commandSendAPIRequest, "API: Send Request", "Send the active API request", "Ctrl+Enter"},
 }
 
 func (p *CommandPaletteState) visible() []commandEntry {

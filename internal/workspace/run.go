@@ -355,6 +355,20 @@ func (ws *Workspace) measureMetrics(w *gpui.Window) {
                 if lh := ts.LineHeightInPixels(w.RemSize()); lh > 0 {
                         ws.LineHeight = lh
                 }
+                // Caret box: the font's ascent+descent box centered in
+                // the line box (top = BaselineOffset - ascent).
+                if lh := ws.LineHeight; lh > 0 {
+                        sizePx := ts.FontSize.ToPixels(w.RemSize())
+                        asc := sys.Ascent(fid, sizePx).AsF32()
+                        desc := sys.Descent(fid, sizePx).AsF32() // negative
+                        if asc-desc > 0 {
+                                ws.MonoCaretHeight = asc - desc
+                                // Centered in the line box, matching the text
+                                // painter's paddingTop = (lh-ascent+descent)/2
+                                // (descent is negative).
+                                ws.MonoCaretTop = (lh - (asc - desc)) / 2
+                        }
+                }
         }
         if ws.CharAdvance <= 0 {
                 ws.CharAdvance = 8

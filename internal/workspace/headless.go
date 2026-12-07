@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,11 +57,15 @@ func verifyHeadless(a *demo.App[Workspace], cx *app.App) {
 	must(savePNG(hw, frame))
 	verifyInk(hw, frame)
 
-	// Geometry: menu bar 28, tab bar 34; the code pane starts at 62.
+	// Geometry: menu bar 28, dock tab bar 36; the code pane starts below the
+	// chrome (title bar when custom decorations are active — go-gpui's
+	// headless platform now reports support, shifting every fixed
+	// coordinate by TitleBarH).
 	metrics := read()
 	lineH := metrics.LineHeight
 	adv := metrics.CharAdvance
-	paneTop := float32(ui.MenuBarHeight + ui.TabBarHeight)
+	chromeTop := metrics.chromeTop()
+	paneTop := chromeTop + 36 // kit dock tab bar height
 	// The code column's hitbox origin is the exact text origin (the
 	// editor's pointer mapping anchors there); clicks aim at glyph
 	// centers so the nearest-boundary mapping is unambiguous.
@@ -79,7 +84,19 @@ func verifyHeadless(a *demo.App[Workspace], cx *app.App) {
 	}
 
 	// --- Tabs ----------------------------------------------------------
-	tabs := bandHitboxes(a, ui.MenuBarHeight, ui.MenuBarHeight+ui.TabBarHeight)
+	tabs := bandHitboxes(a, chromeTop, chromeTop+36)
+	// Keep only the kit dock tab headers, in x order (the band also
+	// contains the strip, close buttons and the zoom control).
+	var dockTabs []gpui.Hitbox
+	for _, hb := range tabs {
+		if strings.Contains(hb.Key, "dock-tab-") && !strings.Contains(hb.Key, "strip") && !strings.Contains(hb.Key, "close") {
+			dockTabs = append(dockTabs, hb)
+		}
+	}
+	sort.Slice(dockTabs, func(i, j int) bool {
+		return dockTabs[i].Bounds.Origin.X.AsF32() < dockTabs[j].Bounds.Origin.X.AsF32()
+	})
+	tabs = dockTabs
 	if len(tabs) < 3 {
 		demo.Fatal("editor", fmt.Errorf("expected 3 tab hitboxes, got %d", len(tabs)))
 	}
@@ -91,6 +108,10 @@ func verifyHeadless(a *demo.App[Workspace], cx *app.App) {
 	if read().Active != 0 {
 		demo.Fatal("editor", fmt.Errorf("click back on main.go tab failed (active=%d)", read().Active))
 	}
+	// Draw so the rendered frame (listeners + element bounds) matches
+	// the now-active main.go pane before the fixed-coordinate clicks
+	// below (real platforms draw between inputs; the harness does not).
+	a.Handle.Window.Draw()
 
 	// --- Caret placement + arrows -------------------------------------
 	click(hw, geometry.PointPixels(codeX()+adv*2+adv*0.2, paneTop+2*lineH+lineH/2))
@@ -163,7 +184,7 @@ func verifyHeadless(a *demo.App[Workspace], cx *app.App) {
 	}
 
 	// --- Menu bar: File > New File --------------------------------------
-	click(hw, geometry.PointPixels(30, ui.MenuBarHeight/2))
+	click(hw, geometry.PointPixels(30, chromeTop-ui.MenuBarHeight/2))
 	if read().Popup == nil {
 		demo.Fatal("editor", fmt.Errorf("clicking File did not open the dropdown"))
 	}
@@ -171,7 +192,7 @@ func verifyHeadless(a *demo.App[Workspace], cx *app.App) {
 	must(savePNG(hw, frame))
 	verifyInk(hw, frame)
 	// "New File" is the first row of the dropdown panel.
-	click(hw, geometry.PointPixels(130, ui.MenuBarHeight+6+13))
+	click(hw, geometry.PointPixels(130, chromeTop+6+13))
 	ws = read()
 	if ws.Popup != nil || ws.Buf().Name != "untitled" {
 		demo.Fatal("editor", fmt.Errorf("File > New File failed (popup=%v name=%s)", ws.Popup != nil, ws.Buf().Name))
@@ -181,7 +202,7 @@ func verifyHeadless(a *demo.App[Workspace], cx *app.App) {
 	// The dismiss layer occludes the real bar, so switching runs on the
 	// hover strip layered above it: opening File and moving onto Edit must
 	// open Edit as if it had been clicked (the IDE menu-bar behavior).
-	click(hw, geometry.PointPixels(30, ui.MenuBarHeight/2))
+	click(hw, geometry.PointPixels(30, chromeTop-ui.MenuBarHeight/2))
 	if read().Popup == nil {
 		demo.Fatal("editor", fmt.Errorf("opening the File menu for the hover check failed"))
 	}
@@ -1236,6 +1257,12 @@ type Config struct {
 func hitboxByKey(a *demo.App[Workspace], key string) (gpui.Hitbox, bool) {
 	for _, hb := range a.Handle.Window.RenderedHitboxes() {
 		if hb.Key == key {
+			return hb, true
+		}
+	}
+	// Per-buffer ID suffixes (split panes): fall back to prefix.
+	for _, hb := range a.Handle.Window.RenderedHitboxes() {
+		if strings.HasPrefix(hb.Key, key) {
 			return hb, true
 		}
 	}

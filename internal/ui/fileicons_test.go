@@ -7,7 +7,7 @@ import (
 
 func TestFileTypeIconNameResolution(t *testing.T) {
 	cases := map[string]string{
-		"main.go":     "go-logo",
+		"main.go":     "logo:go",
 		"go.mod":      "package",
 		"go.sum":      "hash",
 		"go.work":     "package",
@@ -73,7 +73,7 @@ func TestFileTypeIconNameResolution(t *testing.T) {
 }
 
 func TestFileTypeIconCaseInsensitive(t *testing.T) {
-	if got := FileTypeIconName("MAIN.GO"); got != "go-logo" {
+	if got := FileTypeIconName("MAIN.GO"); got != "logo:go" {
 		t.Fatalf("MAIN.GO -> %q", got)
 	}
 	if got := FileTypeIconName("Photo.PNG"); got != "image" {
@@ -95,6 +95,11 @@ func TestFileTypeLogoArtwork(t *testing.T) {
 			continue
 		}
 		svg, ok := logoSvg[key]
+		if !ok && key == "go" {
+			// The Go mark lives in fileicons.go (simple-icons), not the
+			// generated devicon set in langlogos.go.
+			svg, ok = goLogoSvg, true
+		}
 		if !ok {
 			t.Errorf("extension %s resolves to logo %q with no embedded artwork", ext, key)
 			continue

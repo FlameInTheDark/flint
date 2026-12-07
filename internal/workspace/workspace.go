@@ -13,6 +13,7 @@ import (
         "strings"
         "time"
 
+        "github.com/FlameInTheDark/go-gpui-kit/component"
         "github.com/FlameInTheDark/go-gpui/elements"
         "github.com/FlameInTheDark/go-gpui/geometry"
         "github.com/FlameInTheDark/go-gpui/gpui"
@@ -59,6 +60,9 @@ type Workspace struct {
         // imgDragX/imgDragY track the image pan gesture's last position (the
         // element tree rebuilds every frame; gesture state lives here).
         imgDragX, imgDragY float32
+	// gripDrag latches while a resize-grip gesture is in flight (own-press
+	// gating for grip move handlers; see gripDragTracker in dock.go).
+	gripDrag gripDragTracker
 
         // Panels.
         ShowTree     bool
@@ -174,11 +178,45 @@ type Workspace struct {
         // Text metrics (measured once at startup).
         CharAdvance float32
         LineHeight  float32
+        // MonoCaretTop/MonoCaretHeight: the mono font's ascent+descent
+        // box inside the line box (top offset + height), measured in
+        // measureMetrics for the terminal block caret.
+        MonoCaretTop    float32
+        MonoCaretHeight float32
         codeShaper  editor.CodeShaper
 
         // tabReveal is the Active index the tab strip last revealed: Render
         // edge-detects changes and pans the scrollable strip to the new tab.
         tabReveal int
+
+        // Editor dock (go-gpui-kit DockArea): every open buffer is a panel
+        // in the center tree, so tabs can be dragged into split groups
+        // side by side or top/bottom. The maps are lazily created and
+        // reconciled against Buffers on every Render (syncEditorDock in
+        // editor_dock.go); editorPanels needs the panel id to remove a
+        // closed buffer's panel from the tree.
+        editorDock       *component.DockArea
+        editorPanels     map[*editor.Buffer]component.PanelID
+        editorPanelNames map[*editor.Buffer]string
+        editorFocus      map[*editor.Buffer]gpui.FocusHandle
+        // editorSyncedActive is the last buffer both sides agreed was
+        // active; syncEditorDock only pushes workspace-driven
+        // activation into the dock tree when it differs (Render runs
+        // before the kit layout, so an unconditional push would revert
+        // a tab click before OnActivate can adopt it).
+        editorSyncedActive *editor.Buffer
+        // editorDockSyncs counts syncEditorDock passes; the kit fires
+        // OnActivate for displayed panels on the very first layout,
+        // which must not steal focus (a host may have focused a
+        // terminal/input before the first frame). See activateDockPanel.
+        editorDockSyncs int
+        // editorLastGroup/editorLastBuf remember where the user last
+        // interacted (pane click, tab click, drop, empty-area click) so
+        // newly opened files land in that group; editorLastFocusSeen is
+        // the kit FocusedNode last sampled by syncEditorDock.
+        editorLastGroup      component.NodeID
+        editorLastFocusSeen  component.NodeID
+        editorLastBuf        *editor.Buffer
 
         // WindowSize is refreshed at each render (pane height math).
         WindowSize geometry.Size[geometry.Pixels]
@@ -198,6 +236,25 @@ type Workspace struct {
         Cfg config.Config
         // theme is the resolved palette (Cfg.Appearance.Theme → ui.ThemeByName).
         theme ui.Theme
+        // kitThemeName is the theme selection the go-gpui-kit bridge was
+        // last applied for (Render re-applies per-app only on change).
+        kitThemeName string
+
+        // lastActiveBuf tracks the active tab across frames so Render
+        // can move keyboard focus into freshly opened console/data/API
+        // tabs (opened from menus/panels without a click in the pane).
+        lastActiveBuf *editor.Buffer
+
+        // Database tool window + tabs (db.go / db_render.go).
+        db         dbState
+        dbTabs     map[*editor.Buffer]*dbTabState
+        dbConnect  *dbConnectState
+        dbInsert   *dbInsertState
+
+        // API client tool window + tabs (api.go / api_render.go).
+        api        apiState
+        apiTabs    map[*editor.Buffer]*apiTabState
+        apiEnvEdit *envEditState
         // measuredFontPx caches the font size the current metrics were
         // measured at, so Render re-measures only after a settings change.
         measuredFontPx int
@@ -354,6 +411,10 @@ func New(title string) *Workspace {
                 theme:            ui.ThemeByName(cfg.Appearance.Theme),
         }
         editor.SetTabSize(cfg.Editor.TabSize)
+        // Pin the kit bridge globally so kit widgets created before the
+        // first Render already see Flint's palette; Render re-pins per-app.
+        ui.ApplyKitTheme(nil, cfg.Appearance.Theme, ws.theme)
+        ws.kitThemeName = cfg.Appearance.Theme
         return ws
 }
 
@@ -367,6 +428,8 @@ func (ws *Workspace) Theme() ui.Theme { return ws.theme }
 func (ws *Workspace) ApplyConfig(cfg config.Config) {
         ws.Cfg = cfg
         ws.theme = ui.ThemeByName(cfg.Appearance.Theme)
+        ui.ApplyKitTheme(nil, cfg.Appearance.Theme, ws.theme)
+        ws.kitThemeName = cfg.Appearance.Theme
         ws.ShowTree = cfg.General.ShowTree
         if cfg.General.ShowTerminal && ws.Term != nil && !ws.ShowDebug && !ws.ShowTodos && !ws.ShowVulns && !ws.ShowProfile &&
                 !ws.ShowGitLog && !ws.ShowProblems && !ws.ShowGoOutput {
@@ -530,7 +593,12 @@ func (ws *Workspace) scrollF() float32 {
 // scrollAnimating reports whether the active buffer's scroll ease is in
 // flight (Render keeps requesting frames while it is).
 func (ws *Workspace) scrollAnimating() bool {
-        return ws.Active >= 0 && ws.Active < len(ws.scrollAnimRuns) && ws.scrollAnimRuns[ws.Active]
+        for _, run := range ws.scrollAnimRuns {
+                if run {
+                        return true
+                }
+        }
+        return false
 }
 
 // scrollEaseTau is the wheel-ease time constant: a wheel notch glides to
@@ -591,12 +659,19 @@ func (ws *Workspace) advanceScrollAnimAt(now time.Time) {
         }
         ws.lastScrollFrame = now
         alpha := 1 - float32(math.Exp(-float64(dt)/float64(scrollEaseTau)))
-        a := ws.scrollAnims[ws.Active] + (ws.scrolls[ws.Active]-ws.scrollAnims[ws.Active])*alpha
-        if math.Abs(float64(ws.scrolls[ws.Active]-a)) < 0.005 {
-                a = ws.scrolls[ws.Active]
-                ws.scrollAnimRuns[ws.Active] = false
+        // Every split pane eases on its own index (the dock can show
+        // several buffers at once; the active-only loop starved the rest).
+        for i := range ws.scrollAnimRuns {
+                if !ws.scrollAnimRuns[i] || i >= len(ws.scrolls) || i >= len(ws.scrollAnims) {
+                        continue
+                }
+                a := ws.scrollAnims[i] + (ws.scrolls[i]-ws.scrollAnims[i])*alpha
+                if math.Abs(float64(ws.scrolls[i]-a)) < 0.005 {
+                        a = ws.scrolls[i]
+                        ws.scrollAnimRuns[i] = false
+                }
+                ws.scrollAnims[i] = a
         }
-        ws.scrollAnims[ws.Active] = a
 }
 
 // setScroll updates the active buffer's scroll to a whole row and SNAPS the
@@ -702,13 +777,14 @@ func (ws *Workspace) DebugPanelSizes() (termH, treeW float32) {
         return ws.effectiveTermHeight(), ws.effectiveTreeWidth()
 }
 
-// paneWidth is the editor pane's width (window minus the project panel).
+// paneWidth is the editor pane's width (window minus the project panel
+// and the right rail when shown).
 func (ws *Workspace) paneWidth() float32 {
         w := float32(ws.WindowSize.Width.AsF32())
         if w <= 0 {
                 w = 960
         }
-        return w - ws.paneLeft()
+        return w - ws.paneLeft() - ws.rightRailWidth() - ws.rightPanelWidth()
 }
 
 // maxScrollX is the horizontal pan extent of the active buffer.
@@ -772,6 +848,9 @@ func (ws *Workspace) paneHeight() float32 {
                 h = 600
         }
         h -= ws.chromeTop() + ui.TabBarHeight + ui.StatusHeight
+        if ws.editorUtilityRowVisible() {
+                h -= ui.TabBarHeight
+        }
         if ws.Find != nil {
                 h -= ui.FindBarHeight
         }
@@ -817,6 +896,12 @@ func sameFilePath(a, b string) bool {
 }
 
 func (ws *Workspace) OpenFile(path string) {
+// API request files (native .api, legacy .bru) open in the API client tab, not as text.
+lowerPath := strings.ToLower(path)
+if strings.HasSuffix(lowerPath, ".bru") || strings.HasSuffix(lowerPath, ".api") {
+	ws.openAPIFile(path)
+	return
+}
         for i, b := range ws.Buffers {
                 if sameFilePath(b.Path, path) {
                         if ws.Active != i {
@@ -870,6 +955,12 @@ func (ws *Workspace) OpenFolder(path string) error {
         ws.loadLaunchProfiles()
         ws.Tree = NewTree(abs)
         ws.ShowTree = true
+        // Database profiles merge the new project's shared file; the
+        // panel reloads lazily (sessions stay open across projects).
+        ws.db.loaded = false
+        ws.db.loadedRoot = ""
+        ws.api.collection = nil
+        ws.api.collectionRoot = ""
         // A new folder means a new (or no) repository: reset the tree's status
         // coloring and re-base every open buffer's change bars on the new repo.
         ws.treeGit = nil
@@ -924,13 +1015,27 @@ func (ws *Workspace) CloseEditor() {
         if len(ws.Buffers) == 0 {
                 return
         }
-        idx := ws.Active
+        ws.closeBufferAt(ws.Active)
+}
+
+// closeBufferAt closes the buffer at idx with full per-tab cleanup and
+// removes it from Buffers. The editor dock panel is removed by the next
+// Render's sync (or already gone when the close came from the dock tab's
+// own close button). Active keeps pointing at the same buffer when a
+// tab before it closes; closing the active tab selects its successor.
+func (ws *Workspace) closeBufferAt(idx int) {
+        if idx < 0 || idx >= len(ws.Buffers) {
+                return
+        }
+        ws.closeDBTab(ws.Buffers[idx])
+        ws.closeAPITab(ws.Buffers[idx])
         ws.closeLanguage(ws.Buffers[idx])
         ws.closeDiff(ws.Buffers[idx])
         if ws.Buffers[idx].Path != "" {
                 ws.forgetEditorDiff(ws.Buffers[idx].Path)
         }
         delete(ws.markdownPreview, ws.Buffers[idx])
+        delete(ws.editorFocus, ws.Buffers[idx])
         ws.completion = nil
         ws.documentation = nil
         ws.Buffers = append(ws.Buffers[:idx], ws.Buffers[idx+1:]...)
@@ -959,16 +1064,33 @@ func (ws *Workspace) CloseEditor() {
                 ws.Active = 0
                 return
         }
+        if idx < ws.Active {
+                ws.Active--
+        }
         if ws.Active >= len(ws.Buffers) {
                 ws.Active = len(ws.Buffers) - 1
+        }
+        if ws.Active < 0 {
+                ws.Active = 0
         }
 }
 
 // Save persists the active buffer (no-op for untitled).
 func (ws *Workspace) Save() {
-        b := ws.Buf()
+        ws.saveBuffer(ws.Buf())
+}
+
+// saveBuffer persists one buffer (no-op for untitled/non-text kinds).
+func (ws *Workspace) saveBuffer(b *editor.Buffer) {
         if b == nil {
                 return
+        }
+        if b.Kind == editor.KindAPIRequest {
+                ws.saveAPITab(b)
+                return
+        }
+        if b.Kind != editor.KindText {
+                return // consoles/hex/images/diffs have nothing to write
         }
         if b.Path == "" || !b.Dirty {
                 return // saving untitled buffers needs a path prompt (out of scope)
@@ -987,6 +1109,13 @@ func (ws *Workspace) Save() {
 // SaveAll persists every dirty buffer.
 func (ws *Workspace) SaveAll() {
         for _, b := range ws.Buffers {
+                if b.Kind == editor.KindAPIRequest {
+                	ws.saveAPITab(b)
+                	continue
+                }
+                if b.Kind != editor.KindText {
+                	continue
+                }
                 if b.Path != "" && b.Dirty {
                         if b.Save() == nil {
                                 ws.tools.gitRefresh = true

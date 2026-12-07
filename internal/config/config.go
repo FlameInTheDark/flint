@@ -117,7 +117,7 @@ func Default() Config {
 			Scrollback: 5000,
 		},
 		Appearance: Appearance{
-			Theme: "Flint Dark",
+			Theme: "IntelliJ Dark",
 		},
 	}
 }
@@ -159,6 +159,12 @@ func Load() Config {
 	cfg.Editor = parsed.Editor
 	cfg.Terminal = parsed.Terminal
 	cfg.Appearance = parsed.Appearance
+	// A settings file written before the theme key existed (or hand-edited
+	// to drop it) must keep the default theme, not fall through to an
+	// empty name. An explicitly saved theme is always preserved.
+	if strings.TrimSpace(cfg.Appearance.Theme) == "" {
+		cfg.Appearance.Theme = Default().Appearance.Theme
+	}
 	cfg.clamp()
 	return cfg
 }

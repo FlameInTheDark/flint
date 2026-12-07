@@ -39,6 +39,37 @@ type Theme struct {
 	Selection gc.Hsla
 	// Match is the find-match background.
 	Match gc.Hsla
+
+	// Syntax carries explicit editor token colors (the IntelliJ themes).
+	// A zero (transparent) field falls back to the color derived from the
+	// semantic fields above, so older themes keep their current look.
+	// The struct is a plain value of comparable fields: Theme values are
+	// compared with == in tests and must stay comparable.
+	Syntax SyntaxPalette
+}
+
+// SyntaxPalette is the explicit syntax-token palette of a theme variant.
+// Fields mirror editor.Palette roles plus tokens the editor does not paint
+// yet (constant/tag/attribute), kept here so a theme is complete in one
+// place and the kit bridge can forward them.
+type SyntaxPalette struct {
+	Keyword     gc.Hsla
+	String      gc.Hsla
+	Number      gc.Hsla
+	Comment     gc.Hsla
+	Function    gc.Hsla
+	Type        gc.Hsla
+	Field       gc.Hsla
+	Constant    gc.Hsla
+	Tag         gc.Hsla
+	Attribute   gc.Hsla
+	Operator    gc.Hsla
+	Punctuation gc.Hsla
+	Todo        gc.Hsla
+	// Brackets colors bracket pairs by nesting depth (rainbow brackets);
+	// an all-zero array keeps the semantic derivation.
+	Brackets     [6]gc.Hsla
+	BracketMatch gc.Hsla
 }
 
 // DefaultTheme returns the standard palette.
@@ -92,7 +123,7 @@ const (
 	ContextPad     = 8.0
 	ModalWidth     = 560.0
 	ModalHeight    = 380.0
-	TabBarHeight   = 34.0
+	TabBarHeight   = 36.0
 	StatusHeight   = 26.0
 	TreeWidth      = 240.0
 	TerminalHeight = 220.0

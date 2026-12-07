@@ -241,9 +241,10 @@ func RenderImagePane(cfg ImageConfig) gpui.Element {
 	canvas.StyleRef().Flex1()
 
 	// Info pill: dimensions + zoom + fit/reset action.
+	idSuffix := fmt.Sprintf("-%p", b)
 	pct := int(zoom*100 + 0.5)
 	pill := elements.NewDiv().
-		ID(elements.ButtonID("image-info")).
+		ID(elements.ButtonID("image-info" + idSuffix)).
 		Absolute().Left(ui.Px(10)).Bottom(ui.Px(10)).
 		Flex().ItemsCenter().Gap(ui.DefPx(8)).
 		Px(ui.DefPx(8)).Py(ui.DefPx(4)).
@@ -252,7 +253,7 @@ func RenderImagePane(cfg ImageConfig) gpui.Element {
 		TextSize(ui.AbsPx(11)).
 		Child(elements.NewText(fmt.Sprintf("%s  ·  %d%%", ImageInfo(b), pct)).WithTextColor(t.Dim)).
 		Child(elements.NewDiv().
-			ID(elements.ButtonID("image-fit")).
+			ID(elements.ButtonID("image-fit" + idSuffix)).
 			Flex().ItemsCenter().Px(ui.DefPx(5)).Rounded(ui.AbsPx(4)).
 			CursorPointer().
 			Hover(func(s *style.StyleRefinement) { s.BgColor(t.Surface2) }).
@@ -265,7 +266,7 @@ func RenderImagePane(cfg ImageConfig) gpui.Element {
 			}))
 
 	pane := elements.NewDiv().
-		ID(elements.ButtonID("image-pane")).
+		ID(elements.ButtonID("image-pane" + idSuffix)).
 		Flex().Flex1().Relative().OverflowHidden().
 		BgColor(t.EditorBg).
 		TrackFocus(cfg.Focus).

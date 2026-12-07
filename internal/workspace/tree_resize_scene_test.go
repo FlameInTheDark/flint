@@ -186,3 +186,29 @@ func TestTreeResizeAndHorizontalScroll(t *testing.T) {
 
 	_ = cx
 }
+
+// TestTreeGripIgnoresForeignPressDrag is the regression test for the
+// resize grip engaging on a press that began elsewhere: holding the
+// button in empty space (no grip press) and dragging across the grip
+// must not resize the panel — the grip only engages when the gesture
+// began on it.
+func TestTreeGripIgnoresForeignPressDrag(t *testing.T) {
+	dir := longTreeProject(t)
+	hp, handle, cx := openTreeResizeScene(t, dir)
+	hw := hp.LastWindow()
+
+	_, treeW0 := handle.View.Read(cx).DebugPanelSizes()
+	gripX := float32(treeW0 - ui.TreeResizeGrip/2)
+	// Press-and-hold in empty editor space, then drag left across the
+	// grip (small steps so the pointer actually crosses the thin grip).
+	hw.DispatchInput(platform.MouseDownEvent{Button: platform.ButtonLeft, Position: geometry.PointPixels(gripX+150, 300)})
+	for x := gripX + 150; x >= gripX-40; x -= 3 {
+		hw.DispatchInput(platform.MouseMoveEvent{Position: geometry.PointPixels(x, 300), PressedButton: btnPtr(platform.ButtonLeft)})
+	}
+	hw.DispatchInput(platform.MouseUpEvent{Button: platform.ButtonLeft, Position: geometry.PointPixels(gripX-40, 300)})
+	handle.Window.Draw()
+	_, treeW1 := handle.View.Read(cx).DebugPanelSizes()
+	if treeW1 != treeW0 {
+		t.Fatalf("foreign press drag resized the tree panel: %.0f -> %.0f", treeW0, treeW1)
+	}
+}

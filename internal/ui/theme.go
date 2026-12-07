@@ -6,9 +6,11 @@ import gc "github.com/FlameInTheDark/go-gpui/color"
 // palette); the settings panel switches between them live. Every variant
 // fills the full Theme so no field falls back to zeroed colors.
 
-// ThemeNames lists the selectable themes, display order.
+// ThemeNames lists the selectable themes, display order. The IntelliJ
+// theme leads: it is the default for fresh installs.
 func ThemeNames() []string {
 	return []string{
+		"IntelliJ Dark",
 		"Catppuccin Mocha",
 		"Catppuccin Latte",
 		"Tokyo Night",
@@ -19,15 +21,16 @@ func ThemeNames() []string {
 }
 
 // ThemeByName resolves a settings-panel theme name; unknown names fall
-// back to the default so a hand-edited settings file can never produce a
-// zeroed palette.
+// back to the IntelliJ default so a hand-edited settings file can never
+// produce a zeroed palette.
 func ThemeByName(name string) Theme {
-	// The dark neutral theme used to ship under a product-derived name; it
-	// is "Flint Dark" now. Settings saved with an unknown name fall back to
-	// the default palette, so nothing here needs the old name back.
 	switch name {
+	case "IntelliJ Dark":
+		return intellijDarkTheme()
 	case "Flint Dark":
 		return flintDarkTheme()
+	case "Catppuccin Mocha":
+		return DefaultTheme()
 	case "Catppuccin Latte":
 		return latteTheme()
 	case "Tokyo Night":
@@ -37,7 +40,47 @@ func ThemeByName(name string) Theme {
 	case "Gruvbox Dark":
 		return gruvboxTheme()
 	default:
-		return DefaultTheme()
+		return intellijDarkTheme()
+	}
+}
+
+// intellijDarkTheme is JetBrains' New UI dark appearance with the New
+// Dark editor color scheme: neutral layered chrome (#1E1F22 editor,
+// #2B2D30/#393B40/#4E5157 surfaces ΓÇö the same family Flint Dark shipped)
+// plus explicit syntax tokens (blue keywords, green strings, tan
+// functions, purple numbers, gray comments).
+func intellijDarkTheme() Theme {
+	return Theme{
+		EditorBg: gc.RGB(0x1E1F22).Hsla(), Surface: gc.RGB(0x2B2D30).Hsla(),
+		Surface1: gc.RGB(0x393B40).Hsla(), Surface2: gc.RGB(0x4E5157).Hsla(),
+		Crust: gc.RGB(0x25262A).Hsla(), Overlay: gc.RGB(0x868A91).Hsla(),
+		Text: gc.RGB(0xCED0D6).Hsla(), Dim: gc.RGB(0xA0A3AA).Hsla(),
+		Accent: gc.RGB(0x3574F0).Hsla(), Green: gc.RGB(0x7EC482).Hsla(),
+		Peach: gc.RGB(0xCC7832).Hsla(), Yellow: gc.RGB(0xDEBC7E).Hsla(),
+		Mauve: gc.RGB(0x749DED).Hsla(), Teal: gc.RGB(0x72CFD6).Hsla(),
+		Red: gc.RGB(0xF26D6D).Hsla(), Orange: gc.RGB(0xCC7832).Hsla(),
+		Sky: gc.RGB(0x7DB9D9).Hsla(), Selection: gc.RGB(0x214283).Hsla().Alpha(0.55),
+		Match: gc.RGB(0xC99842).Hsla().Alpha(0.35),
+		Syntax: SyntaxPalette{
+			Keyword:     gc.RGB(0x749DED).Hsla(),
+			String:      gc.RGB(0x7EC482).Hsla(),
+			Number:      gc.RGB(0xD981DE).Hsla(),
+			Comment:     gc.RGB(0x6F737A).Hsla(),
+			Function:    gc.RGB(0xDEBC7E).Hsla(),
+			Type:        gc.RGB(0xCED0D6).Hsla(),
+			Field:       gc.RGB(0xBABABA).Hsla(),
+			Constant:    gc.RGB(0x72CFD6).Hsla(),
+			Tag:         gc.RGB(0xE8BF6A).Hsla(),
+			Attribute:   gc.RGB(0xBABABA).Hsla(),
+			Operator:    gc.RGB(0xCED0D6).Hsla(),
+			Punctuation: gc.RGB(0xCED0D6).Hsla(),
+			Todo:        gc.RGB(0xCC7832).Hsla(),
+			Brackets: [6]gc.Hsla{
+				gc.RGB(0x749DED).Hsla(), gc.RGB(0xDEBC7E).Hsla(), gc.RGB(0xD981DE).Hsla(),
+				gc.RGB(0x7EC482).Hsla(), gc.RGB(0xCC7832).Hsla(), gc.RGB(0xF26D6D).Hsla(),
+			},
+			BracketMatch: gc.RGB(0x393B40).Hsla(),
+		},
 	}
 }
 

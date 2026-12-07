@@ -348,7 +348,11 @@ func collectTreeGit(root string) *treeGitSnapshot {
 		if len(record) < 4 || record[2] != ' ' || strings.HasPrefix(record, "## ") {
 			continue
 		}
-		rel := strings.TrimSuffix(record[3:], "/") // whole ignored directories end in '/'
+		rawRel := record[3:]
+		// Whole ignored directories arrive as one "path/" record
+		// (--ignored=matching); the trailing slash marks them.
+		isDirRecord := strings.HasSuffix(rawRel, "/")
+		rel := strings.TrimSuffix(rawRel, "/")
 		if !filepath.IsLocal(rel) {
 			continue
 		}
@@ -358,6 +362,12 @@ func collectTreeGit(root string) *treeGitSnapshot {
 			continue
 		}
 		snap.files[abs] = st
+		if isDirRecord {
+			// The record IS the directory: fold the state into the
+			// directory itself, not only its ancestors (colorDirs
+			// below starts at the parent).
+			snap.dirs[abs] = snap.dirs[abs].worse(st)
+		}
 		colorDirs(snap.dirs, repo, filepath.Dir(abs), st)
 	}
 	return snap

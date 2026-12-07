@@ -65,6 +65,12 @@ func TestDebugEditorWorkflow(t *testing.T) {
 				return hb.Bounds
 			}
 		}
+		// Per-buffer ID suffixes (split panes): fall back to prefix.
+		for _, hb := range handle.Window.RenderedHitboxes() {
+			if strings.HasPrefix(hb.Key, "n:btn-"+id) {
+				return hb.Bounds
+			}
+		}
 		t.Fatalf("missing hitbox %q", id)
 		return geometry.Bounds[geometry.Pixels]{}
 	}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/FlameInTheDark/go-gpui/app"
@@ -31,8 +32,19 @@ func TestIconSheetRender(t *testing.T) {
 	}
 	sort.Strings(keys)
 
-	shapes := make([]string, 0, len(fileTypeShapes))
-	for k := range fileTypeShapes {
+	shapeSet := map[string]bool{}
+	for _, spec := range fileTypeNames {
+		if !strings.HasPrefix(spec.shape, "logo:") {
+			shapeSet[spec.shape] = true
+		}
+	}
+	for _, spec := range fileTypeExts {
+		if !strings.HasPrefix(spec.shape, "logo:") {
+			shapeSet[spec.shape] = true
+		}
+	}
+	shapes := make([]string, 0, len(shapeSet))
+	for k := range shapeSet {
 		shapes = append(shapes, k)
 	}
 	sort.Strings(shapes)

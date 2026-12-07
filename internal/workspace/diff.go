@@ -19,6 +19,7 @@ import (
 	"github.com/FlameInTheDark/go-gpui/geometry"
 	"github.com/FlameInTheDark/go-gpui/gpui"
 	"github.com/FlameInTheDark/go-gpui/platform"
+	"github.com/FlameInTheDark/go-gpui/text"
 )
 
 type diffLine struct {
@@ -299,12 +300,51 @@ func renderGitDiff(ws *Workspace, b *editor.Buffer, t ui.Theme, update updateFn)
 		w.Refresh()
 	}
 	leftColor, rightColor := t.Red.Alpha(.16), t.Green.Alpha(.16)
+	// Syntax highlighting: thread each side's line state from the top
+	// of the diff (block comments/strings stay correct mid-page) and
+	// shape runs for the rendered slice with the editor highlighter.
+	lang := editor.Language(d.entry.label)
+	if lang == "" {
+		lang = editor.Language(b.Name)
+	}
+	palette := editor.PaletteOfTheme(t)
+	first := int(d.top)
+	leftRuns := map[int][]text.TextRun{}
+	rightRuns := map[int][]text.TextRun{}
+	{
+		ls, rs := editor.StateNormal, editor.StateNormal
+		end := min(len(d.result.rows), first+page+1)
+		truncate := func(s string) string {
+			if r := []rune(s); len(r) > 600 {
+				return string(r[:600]) + "…"
+			}
+			return s
+		}
+		for i, r := range d.result.rows[:end] {
+			if r.left.n > 0 {
+				disp := editor.DisplayLine(r.left.text)
+				if i >= first {
+					runs, _ := editor.HighlightCachedIn(truncate(disp), lang, ls, palette)
+					leftRuns[i] = runs
+				}
+				_, ls = editor.HighlightCachedIn(disp, lang, ls, palette)
+			}
+			if r.right.n > 0 {
+				disp := editor.DisplayLine(r.right.text)
+				if i >= first {
+					runs, _ := editor.HighlightCachedIn(truncate(disp), lang, rs, palette)
+					rightRuns[i] = runs
+				}
+				_, rs = editor.HighlightCachedIn(disp, lang, rs, palette)
+			}
+		}
+	}
 	cell := func(label string) *elements.Div {
 		return elements.NewDiv().Flex().Flex1().MinW_0().ItemsCenter().Px(ui.DefPx(8)).WhitespaceNowrap().OverflowHidden().Child(elements.NewText(label).WithTextColor(t.Text))
 	}
 	bar := elements.NewDiv().Flex().ItemsCenter().FlexShrink(0).H(ui.Px(headerHeight)).BgColor(t.Surface).BorderB_1().BorderColor(t.Surface1).
 		Child(cell(left + " · " + d.entry.label).BorderR_1().BorderColor(t.Surface1)).Child(cell(right + " · " + d.entry.label))
-	rowSide := func(line diffLine, changed bool, color gc.Hsla) *elements.Div {
+	rowSide := func(line diffLine, changed bool, color gc.Hsla, runs []text.TextRun) *elements.Div {
 		col := elements.NewDiv().Flex().Flex1().MinW_0().ItemsCenter().WhitespaceNowrap().OverflowHidden().Gap(ui.DefPx(8)).Px(ui.DefPx(7))
 		if changed {
 			if line.n == 0 {
@@ -320,7 +360,7 @@ func renderGitDiff(ws *Workspace, b *editor.Buffer, t ui.Theme, update updateFn)
 		if r := []rune(str); len(r) > 600 {
 			str = string(r[:600]) + "…"
 		}
-		return col.Child(elements.NewDiv().W(ui.Px(34)).FlexShrink(0).Child(ui.MonoText(fmt.Sprint(line.n), t.Dim))).Child(ui.MonoText(str, t.Text))
+		return col.Child(elements.NewDiv().W(ui.Px(34)).FlexShrink(0).Child(ui.MonoText(fmt.Sprint(line.n), t.Dim))).Child(elements.NewText(str).WithRuns(runs))
 	}
 	pane := elements.NewDiv().Flex().FlexCol().Flex1().MinW_0().MinH_0().TrackFocus(ws.FocusEditor).Child(bar).
 		OnKeyDown(func(ev platform.KeyDownEvent, w *gpui.Window) {
@@ -354,13 +394,13 @@ func renderGitDiff(ws *Workspace, b *editor.Buffer, t ui.Theme, update updateFn)
 				scroll(d.top-delta/rowHeight, w)
 			}
 		})
-	first := int(d.top)
-	for _, r := range d.result.rows[first:min(len(d.result.rows), first+page+1)] {
+	for ri, r := range d.result.rows[first:min(len(d.result.rows), first+page+1)] {
+		idx := first + ri
 		row := elements.NewDiv().Flex().FlexShrink(0).H(ui.Px(rowHeight))
 		if size := ws.Cfg.Editor.FontSize; size > 0 {
 			row.TextSize(ui.AbsPx(float32(size)))
 		}
-		content.Child(row.Child(rowSide(r.left, r.changed, leftColor).BorderR_1().BorderColor(t.Surface1)).Child(rowSide(r.right, r.changed, rightColor)))
+		content.Child(row.Child(rowSide(r.left, r.changed, leftColor, leftRuns[idx]).BorderR_1().BorderColor(t.Surface1)).Child(rowSide(r.right, r.changed, rightColor, rightRuns[idx])))
 	}
 	return pane.Child(content)
 }

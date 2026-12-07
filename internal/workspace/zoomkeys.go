@@ -81,6 +81,24 @@ type problemsAction struct{ action.Unit[problemsAction] }
 
 func (problemsAction) Name() string { return "editor::Problems" }
 
+type toggleDatabaseAction struct {
+	action.Unit[toggleDatabaseAction]
+}
+
+func (toggleDatabaseAction) Name() string { return "editor::ToggleDatabase" }
+
+type toggleAPIAction struct{ action.Unit[toggleAPIAction] }
+
+func (toggleAPIAction) Name() string { return "editor::ToggleAPI" }
+
+// dbKeyAction carries a Database tree keyboard command (F4 edit data,
+// Ctrl+F6 modify, Ctrl+F5 refresh, Shift+F6 rename).
+type dbKeyAction struct{ command string }
+
+func (dbKeyAction) Name() string                         { return "editor::DBKey" }
+func (a dbKeyAction) BoxedClone() action.Action          { return a }
+func (a dbKeyAction) PartialEq(other action.Action) bool { return a == other }
+
 func init() {
 	gpui.RegisterActionName(zoomInAction{}, "editor::ZoomIn")
 	gpui.RegisterActionName(zoomOutAction{}, "editor::ZoomOut")
@@ -96,6 +114,9 @@ func init() {
 	gpui.RegisterActionName(debugGoAction{}, "editor::DebugGo")
 	gpui.RegisterActionName(debugKeyAction{}, "editor::DebugControl")
 	gpui.RegisterActionName(problemsAction{}, "editor::Problems")
+	gpui.RegisterActionName(toggleDatabaseAction{}, "editor::ToggleDatabase")
+	gpui.RegisterActionName(toggleAPIAction{}, "editor::ToggleAPI")
+	gpui.RegisterActionName(dbKeyAction{}, "editor::DBKey")
 }
 
 // zoomKeymap builds the window keymap with the zoom chords (the upstream editor's defaults:
@@ -132,6 +153,12 @@ func zoomKeymap() *keymap.Keymap {
 		{"shift-f8", debugKeyAction{debugger.StepOut}},
 		{"shift-f5", debugKeyAction{"stop"}},
 		{"alt-6", problemsAction{}},
+		{"ctrl-shift-d", toggleDatabaseAction{}},
+		{"ctrl-shift-i", toggleAPIAction{}},
+		{"f4", dbKeyAction{"editData"}},
+		{"ctrl-f6", dbKeyAction{"modify"}},
+		{"ctrl-f5", dbKeyAction{"refresh"}},
+		{"shift-f6", dbKeyAction{"rename"}},
 	} {
 		binding, err := keymap.NewBinding(b.keys, b.act, "", os)
 		if err != nil {
@@ -176,6 +203,31 @@ func onSettingsAction(w *gpui.Window, open func()) {
 	gpui.OnAction(w, func(a openSettingsAction, phase gpui.DispatchPhase, win *gpui.Window) {
 		if phase == gpui.BubblePhase {
 			open()
+		}
+	})
+}
+
+// onDatabaseAPIActions registers the paint-time listeners for the
+// database / API panel toggles (ctrl-shift-d / ctrl-shift-i).
+func onDatabaseAPIActions(w *gpui.Window, toggleDB, toggleAPI func()) {
+	gpui.OnAction(w, func(_ toggleDatabaseAction, phase gpui.DispatchPhase, win *gpui.Window) {
+		if phase == gpui.BubblePhase {
+			toggleDB()
+		}
+	})
+	gpui.OnAction(w, func(_ toggleAPIAction, phase gpui.DispatchPhase, win *gpui.Window) {
+		if phase == gpui.BubblePhase {
+			toggleAPI()
+		}
+	})
+}
+
+// onDBKeyActions registers the paint-time listeners for the Database
+// tree keyboard commands (F4 / Ctrl+F6 / Ctrl+F5 / Shift+F6).
+func onDBKeyActions(w *gpui.Window, run func(cmd string)) {
+	gpui.OnAction(w, func(a dbKeyAction, phase gpui.DispatchPhase, win *gpui.Window) {
+		if phase == gpui.BubblePhase {
+			run(a.command)
 		}
 	})
 }

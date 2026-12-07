@@ -145,12 +145,13 @@ func TestCollectTreeGit(t *testing.T) {
 		}
 	}
 	writeFile("kept.go", "package main\n")
-	writeFile(".gitignore", "sealed.log\n")
+	writeFile(".gitignore", "sealed.log\nignoreddir/\n")
 	gitSh(t, root, "add", ".")
 	gitSh(t, root, "commit", "-qm", "base")
 	writeFile("kept.go", "package main // edited\n") // modified (unstaged)
 	writeFile("fresh/new.go", "package fresh\n")     // untracked
-	writeFile("sealed.log", "sealed\n")              // ignored
+	writeFile("sealed.log", "sealed\n")
+	writeFile("ignoreddir/deep.txt", "x\n") // ignored directory              // ignored
 	gitSh(t, root, "add", "kept.go")                 // then stage it too
 
 	snap := collectTreeGit(root)
@@ -165,6 +166,12 @@ func TestCollectTreeGit(t *testing.T) {
 	}
 	if got := snap.files[filepath.Join(root, "sealed.log")]; got != gitIgnored {
 		t.Fatalf("sealed.log = %v, want ignored", got)
+	}
+	// A wholly ignored directory arrives as one "ignoreddir/" record:
+	// the directory itself must carry the ignored state (dimmed row),
+	// not only its ancestors.
+	if got := snap.dirs[filepath.Join(root, "ignoreddir")]; got != gitIgnored {
+		t.Fatalf("ignoreddir/ = %v, want ignored", got)
 	}
 	// Directory aggregation: fresh/ carries its untracked file's state, and
 	// the repository top carries the worst descendant (staged modified).

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"strings"
 	"time"
 
 	"github.com/FlameInTheDark/go-gpui/geometry"
@@ -141,7 +142,7 @@ func railHitboxes(boxes []gpui.Hitbox, scale float32, pos geometry.Point[geometr
 				continue
 			}
 		}
-		if box.Key == "n:btn-minimap" || box.Key == "n:btn-vscroll" {
+		if strings.HasPrefix(box.Key, "n:btn-minimap") || strings.HasPrefix(box.Key, "n:btn-vscroll") {
 			return true
 		}
 		if box.Behavior == gpui.HitboxBlockMouse || box.Behavior == gpui.HitboxBlockMouseExceptScroll {

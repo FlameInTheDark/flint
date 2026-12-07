@@ -28,6 +28,24 @@ func MenuDefs(update updateFn, w *gpui.Window, quit func(), ws *Workspace) []ui.
 		{Title: "File", Items: func() []ui.MenuItem {
 			return []ui.MenuItem{
 				{Label: "New File", Shortcut: "Ctrl+N", Action: act(func(ws *Workspace) { ws.NewFile() })},
+				{Label: "New SQL Console", Action: func() {
+					ws.ensureDBProfiles()
+					for _, p := range ws.db.profiles {
+						if ws.dbSession(p.ID) != nil {
+							update(func(s *Workspace) { s.openDBConsole(p, s.dbDefaultSchema(p)) })
+							return
+						}
+					}
+					update(func(s *Workspace) {
+						s.dbConnect = newDBConnectState(s, nil)
+						s.toggleDBExplorerTab(update, w)
+					})
+				}},
+				{Label: "New API RequestΓÇª", Action: act(func(ws *Workspace) {
+					ws.toggleAPIExplorerTab(update, w)
+					dir := ws.ensureDefaultAPICollection()
+					ws.promptNewAPIRequest(dir, update, w)
+				})},
 				// Open File/Folder run the platform's native dialog; openPicker
 				// itself keeps the modal dialog outside any entity update and
 				// applies the result through the workspace's apply hook.
@@ -120,6 +138,10 @@ func MenuDefs(update updateFn, w *gpui.Window, quit func(), ws *Workspace) []ui.
 					Action: act(func(s *Workspace) { s.toggleProfile() })},
 				{Label: "Toggle Git Log", HasCheck: true, Checked: ws.ShowGitLog,
 					Action: act(func(s *Workspace) { s.toggleGitLog(update, w) })},
+				{Label: "Toggle Database", Shortcut: "Ctrl+Shift+D", HasCheck: true, Checked: ws.db.panelOpen,
+					Action: act(func(s *Workspace) { s.toggleDBExplorerTab(update, w) })},
+				{Label: "Toggle API Client", Shortcut: "Ctrl+Shift+I", HasCheck: true, Checked: ws.explorerTabIndex(editor.KindAPIExplorer) >= 0,
+					Action: act(func(s *Workspace) { s.toggleAPIExplorerTab(update, w) })},
 			}
 		}},
 		{Title: "Run", Items: func() []ui.MenuItem {
@@ -388,6 +410,8 @@ func TabContextItems(update updateFn, path string) []ui.MenuItem {
 							ws.closeLanguage(other)
 							delete(ws.markdownPreview, other)
 							ws.closeDiff(other)
+							ws.closeDBTab(other)
+							ws.closeAPITab(other)
 						}
 					}
 					ws.completion = nil
@@ -405,6 +429,12 @@ func TabContextItems(update updateFn, path string) []ui.MenuItem {
 			ws.closeLanguages()
 			for b := range ws.diffs {
 				ws.closeDiff(b)
+			}
+			for b := range ws.dbTabs {
+				ws.closeDBTab(b)
+			}
+			for b := range ws.apiTabs {
+				ws.closeAPITab(b)
 			}
 			ws.markdownPreview = nil
 			ws.completion = nil

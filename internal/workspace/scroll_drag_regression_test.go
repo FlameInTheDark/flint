@@ -20,7 +20,7 @@ func TestScrollDragTracksPointer(t *testing.T) {
 			hp, handle, cx := openEditorWindowWith(t, src.String())
 			var track hitboxRect
 			for _, hb := range handle.Window.RenderedHitboxes() {
-				if hb.Key == key {
+				if strings.HasPrefix(hb.Key, key) {
 					track = rectOf(hb)
 					break
 				}

@@ -235,6 +235,10 @@ type TreeCallbacks struct {
         // OnResizeWidth fires while the user drags the panel's inner edge; the
         // argument is the pointer's window x (the edge follows the pointer).
         OnResizeWidth func(x float32)
+        // GripDrag, when set, latches only on the grip's own press so a
+        // foreign press-drag crossing the grip cannot resize (see
+        // gripDragTracker in dock.go).
+        GripDrag *gripDragTracker
         // Drag drag-and-drop state accessors (workspace-owned gesture state;
         // nil callbacks disable dragging in bare-state tests).
         Drag    func() *treeDragState
@@ -749,10 +753,11 @@ func RenderTree(root *TreeNode, t ui.Theme, activePath string, width float32, cb
                         if hb, ok := w.ListenerHitbox(); ok {
                                 w.CapturePointer(hb.ID)
                         }
+                        cb.GripDrag.press()
                         w.StopPropagation()
                 }).
                 OnMouseMove(func(ev platform.MouseMoveEvent, w *gpui.Window) {
-                        if !ev.Dragging() {
+                        if !cb.GripDrag.owns(ev.Dragging()) {
                                 return
                         }
                         if cb.OnResizeWidth != nil {
@@ -761,6 +766,7 @@ func RenderTree(root *TreeNode, t ui.Theme, activePath string, width float32, cb
                         w.StopPropagation()
                 }).
                 OnMouseUp(func(ev platform.MouseUpEvent, w *gpui.Window) {
+                        cb.GripDrag.release()
                         w.ReleasePointer()
                         w.Refresh()
                 })

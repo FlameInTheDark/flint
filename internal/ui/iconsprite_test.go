@@ -20,13 +20,28 @@ import (
 // vanish or put the SVG re-parse back on the hot path.
 func TestIconSpritesBakeWithInk(t *testing.T) {
         t.Run("lucide", func(t *testing.T) {
-                for name := range lucideIcons {
+                seen := map[string]bool{}
+                for _, name := range toolbarIconNames {
+                        if seen[name] {
+                                continue
+                        }
+                        seen[name] = true
                         el := Icon(name, DefaultTheme().Text, 16)
                         assertSpriteInk(t, "lucide/"+name, el, 16)
                 }
         })
         t.Run("file-shapes", func(t *testing.T) {
-                for key := range fileTypeShapes {
+                seen := map[string]bool{}
+                collect := func(m map[string]fileIconSpec) {
+                        for _, spec := range m {
+                                if !strings.HasPrefix(spec.shape, "logo:") {
+                                        seen[spec.shape] = true
+                                }
+                        }
+                }
+                collect(fileTypeNames)
+                collect(fileTypeExts)
+                for key := range seen {
                         el := fileTypeSvgSize(fileIconSpec{shape: key, color: "#c678dd"}, 14)
                         assertSpriteInk(t, "shape/"+key, el, 14)
                 }

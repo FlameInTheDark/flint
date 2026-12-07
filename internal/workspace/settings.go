@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"strconv"
 
 	gc "github.com/FlameInTheDark/go-gpui/color"
 	"github.com/FlameInTheDark/go-gpui/elements"
@@ -12,6 +11,7 @@ import (
 	"github.com/FlameInTheDark/flint/internal/config"
 	"github.com/FlameInTheDark/flint/internal/terminal"
 	"github.com/FlameInTheDark/flint/internal/ui"
+	"github.com/FlameInTheDark/go-gpui-kit/component"
 )
 
 // The settings panel: a modal with a section sidebar (Appearance /
@@ -376,82 +376,27 @@ func row(t ui.Theme, label, desc string, control gpui.Element) *elements.Div {
 		Child(control)
 }
 
-// toggle renders a switch pill. The click handler applies the flipped
-// value (the element tree rebuilds every frame, so `on` is current).
+// toggle renders a switch (go-gpui-kit Switch restyled through the
+// theme bridge). Constructed fresh each frame with the current value;
+// the kit click toggles its own state and reports the new value.
 func toggle(t ui.Theme, id string, on bool, update updateFn, apply func(*Workspace, bool)) gpui.Element {
-	bg := t.Surface2
-	knobCol := t.Dim
-	if on {
-		bg = t.Accent
-		knobCol = gc.RGB(0xffffff).Hsla()
-	}
-	pill := elements.NewDiv().
-		ID(elements.ButtonID(id)).
-		Flex().ItemsCenter().
-		W(ui.Px(36)).H(ui.Px(20)).Rounded(ui.AbsPx(10)).
-		Px(ui.DefPx(2)).
-		BgColor(bg).
-		CursorPointer()
-	if on {
-		pill = pill.JustifyEnd()
-	} else {
-		pill = pill.JustifyStart()
-	}
-	pill = pill.OnClick(func(ev gpui.ClickEvent, w *gpui.Window) {
-		update(func(s *Workspace) { apply(s, !on) })
-		w.Refresh()
-	})
-	return pill.Child(elements.NewDiv().
-		W(ui.Px(16)).H(ui.Px(16)).Rounded(ui.AbsPx(8)).
-		BgColor(knobCol))
+	_ = id // kit generates its own element ids now
+	return component.NewSwitch().Checked(on).Size(component.SizeMd).
+		OnChange(func(checked bool, w *gpui.Window) {
+			update(func(s *Workspace) { apply(s, checked) })
+			w.Refresh()
+		})
 }
 
-// stepper renders [- value +]. The buttons apply clamped deltas against
-// the CURRENT config (fresh closures each frame).
+// stepper renders [- value +] (go-gpui-kit Stepper). Constructed fresh
+// each frame with the current value; clamping is the kit's.
 func stepper(t ui.Theme, id string, value, min, max, step int, update updateFn, apply func(*Workspace, int)) gpui.Element {
-	label := strconv.Itoa(value)
-	clamp := func(v int) int {
-		if v < min {
-			v = min
-		}
-		if v > max {
-			v = max
-		}
-		return v
-	}
-	return elements.NewDiv().Flex().ItemsCenter().Gap(ui.DefPx(6)).
-		Child(stepButton(id+"-dec", "−", t, func(w *gpui.Window) {
-			update(func(s *Workspace) { apply(s, clamp(value-step)) })
+	_ = id
+	return component.NewStepper(min, max).Value(value).Step(step).Size(component.SizeSm).
+		OnChange(func(v int, w *gpui.Window) {
+			update(func(s *Workspace) { apply(s, v) })
 			w.Refresh()
-		})).
-		Child(elements.NewDiv().Flex().ItemsCenter().JustifyCenter().
-			W(ui.Px(64)).H(ui.Px(24)).Rounded(ui.AbsPx(4)).
-			BgColor(t.EditorBg).Border_1().BorderColor(t.Surface2).
-			TextSize(ui.AbsPx(12)).LineHeight(ui.DefPx(16)).
-			Child(ui.MonoText(label, t.Text))).
-		Child(stepButton(id+"-inc", "+", t, func(w *gpui.Window) {
-			update(func(s *Workspace) { apply(s, clamp(value+step)) })
-			w.Refresh()
-		}))
-}
-
-// stepButton is a 22px square [-]/[+] button.
-func stepButton(id, label string, t ui.Theme, onClick func(w *gpui.Window)) gpui.Element {
-	tip := "Increase value"
-	if label == "−" {
-		tip = "Decrease value"
-	}
-	return elements.NewDiv().
-		ID(elements.ButtonID(id)).
-		TooltipBuilder(ui.Tooltip(tip)).
-		Flex().ItemsCenter().JustifyCenter().
-		W(ui.Px(22)).H(ui.Px(22)).Rounded(ui.AbsPx(4)).
-		BgColor(t.Surface1).
-		CursorPointer().
-		TextSize(ui.AbsPx(13)).LineHeight(ui.DefPx(16)).
-		Child(ui.MonoText(label, t.Text)).
-		Hover(func(s *style.StyleRefinement) { s.BgColor(t.Surface2) }).
-		OnClick(func(ev gpui.ClickEvent, w *gpui.Window) { onClick(w) })
+		})
 }
 
 // textInputRow wraps a RenderInput with click-to-focus and live apply.

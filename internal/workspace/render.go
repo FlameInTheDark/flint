@@ -31,6 +31,44 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         }
         ws.codeShaper = editor.NewCodeShaper(w, float32(ws.Cfg.Editor.FontSize))
         t := ws.Theme()
+	// Pin the kit theme for this app when the selection changed, so
+	// kit widgets (DB/API panels) follow live theme switches.
+	if ws.kitThemeName != ws.Cfg.Appearance.Theme && cx != nil {
+		ui.ApplyKitTheme(cx, ws.Cfg.Appearance.Theme, t)
+		ws.kitThemeName = ws.Cfg.Appearance.Theme
+	}
+        // Focus follows activation for the feature tabs: consoles, data
+        // grids and API requests are usually opened from menus/panels
+        // (no click in the pane), and without this keyboard focus stays
+        // wherever it was — the SQL console famously "can't be typed
+        // into". Edge-triggered on the active-buffer change only, so it
+        // never steals focus back from an input the user is using.
+        if b := ws.Buf(); b != nil && b != ws.lastActiveBuf {
+                ws.lastActiveBuf = b
+                switch b.Kind {
+                case editor.KindSQLConsole, editor.KindDBData, editor.KindDBExplorer, editor.KindAPIExplorer:
+                        w.Focus(ws.FocusEditor)
+                case editor.KindAPIRequest:
+                        if st := ws.apiTabFor(b); st != nil && st.urlFocus.IsValid() {
+                                w.Focus(st.urlFocus)
+                        } else {
+                                w.Focus(ws.FocusEditor)
+                        }
+                }
+        }
+        // Clicking an inactive split pane focuses that pane's per-buffer
+        // handle first (its config at press time); capture-phase
+        // activation then made it the active buffer, whose pane tracks
+        // the shared FocusEditor. Reconcile every frame so typing lands
+        // in the clicked pane.
+        if b := ws.Buf(); b != nil && ws.FocusEditor.IsValid() {
+                switch b.Kind {
+                case editor.KindText, editor.KindHex, editor.KindImage, editor.KindDiff:
+                        if fh, ok := ws.editorFocus[b]; ok && w.Focused() == fh {
+                                w.Focus(ws.FocusEditor)
+                        }
+                }
+        }
         winSize := w.LogicalContentSize()
         if winSize.Width.AsF32() <= 0 {
                 winSize = geometry.SizePixels(960, 600)
@@ -97,6 +135,7 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                                         // bare MenuBarHeight.
                                         Y:     ws.chromeTop(),
                                         Hover: -1,
+                                        SubFor: -1, SubHover: -1,
                                 }
                         } else {
                                 state.Popup = nil
@@ -118,6 +157,7 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                                 X:     float32(pos.X.AsF32()),
                                 Y:     float32(pos.Y.AsF32()),
                                 Hover: -1,
+                                SubFor: -1, SubHover: -1,
                         }
                 })
                 w.Focus(ws.FocusPopup)
@@ -198,155 +238,27 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         }
         menuBar := ui.RenderMenuBar(menuCfg)
 
-        // -----------------------------------------------------------------------
-        // Tab bar
-        // -----------------------------------------------------------------------
-        // Tabs hug their content and never compress (the upstream editor scrolls the strip
-        // instead): with many files open the strip pans horizontally — the
-        // wheel over the bar scrolls it, and switching/opening/closing tabs
-        // reveals the active one — so a label can never overlap its close
-        // button and the buttons stay clickable.
-        // The tab strip's scroll handle persists on the workspace: per-render
-        // handles would drop every cross-frame request (the element tree
-        // rebuilds each frame).
-        tabScroll := ws.tabScrollHandle
-        revealActiveTab(handle.Window, tabScroll, ws.Active, &ws.tabReveal)
-        tabsRow := elements.NewDiv().
-                ID(elements.ButtonID("tabs-strip")).
-                Flex().ItemsStretch().H(ui.Px(ui.TabBarHeight)).
-                Flex1(). // basis 0: fill the bar; wide content scrolls, never inflates
-                OverflowXScroll().
-                TrackScroll(tabScroll).
-                OnScroll(func(ev platform.ScrollEvent, w *gpui.Window) {
-                        // Vertical wheel pans the strip horizontally (the
-                        // editors' behavior); horizontal wheel keeps panning
-                        // through the div's default scroll handling.
-                        dy := ev.Delta.PixelDelta(geometry.Px(1)).Y.AsF32()
-                        if dy != 0 {
-                                tabScroll.ScrollLeftBy(-dy)
-                                w.Refresh()
-                        }
-                })
-        tabBar := elements.NewDiv().ID(ui.StructID("tab-bar")).Flex().ItemsStretch().Relative().H(ui.Px(ui.TabBarHeight)).
-                FlexShrink(0). // fixed chrome never yields its height to content overflow
-                BgColor(t.Crust).
-                // Hairlines are solid strips, not borders: a bordered quad
-                // walks the per-pixel SDF raster path over its whole area;
-                // the strip paints the same line on the solid fast path.
-                Child(ui.EdgeStrip("b", t.Surface1)).
-                Child(tabsRow)
-        for i, b := range ws.Buffers {
-                idx := i
-                buf := b
-                active := i == ws.Active
-
-                labelColor := t.Dim
-                tabBg := t.Crust
-                if active {
-                        labelColor = t.Text
-                        tabBg = t.EditorBg
+        // Utility row above the editor dock: only the transient status
+        // error rides here; the markdown preview toggle floats over the
+        // pane itself; the
+        // go-gpui-kit tab bars inside the dock groups carry the tabs
+        // themselves. Hidden entirely otherwise (paneHeight mirrors
+        // editorUtilityRowVisible so the metrics stay exact).
+        tabBar := elements.NewDiv()
+        if ws.editorUtilityRowVisible() {
+                tabBar = elements.NewDiv().ID(ui.StructID("tab-bar")).Flex().ItemsCenter().H(ui.Px(ui.TabBarHeight)).
+                        FlexShrink(0).
+                        BgColor(t.Crust).
+                        Child(ui.EdgeStrip("b", t.Surface1))
+                if ws.StatusError != "" {
+                        tabBar = tabBar.Child(elements.NewDiv().Flex().ItemsCenter().Px(ui.DefPx(10)).
+                                Child(elements.NewText(ws.StatusError).WithTextColor(t.Red)))
                 }
-
-                tab := elements.NewDiv().
-                        ID(elements.ButtonID("tab-" + buf.Name)).
-                        Flex().ItemsCenter().Px(ui.DefPx(10)).Gap(ui.DefPx(2)).TextSize(ui.AbsPx(13)).
-                        FlexShrink(0). // a tab hugs its content; the strip scrolls instead
-                        // Tab labels must never wrap: the tab hugs its content,
-                        // so a rounding hair could wrap the last glyph onto a
-                        // phantom second row inside the fixed-height bar.
-                        WhitespaceNowrap().
-                        CursorPointer().
-                        BgColor(tabBg).
-                        BorderB_2().BorderColor(t.Crust).
-                        Hover(func(s *style.StyleRefinement) {
-                                if !active {
-                                        s.BgColor(t.Surface1)
-                                }
-                        }).
-                        // Selecting a tab acts on mouse-down: the press is
-                        // handled in the frame it landed on, so a redraw that
-                        // restructures the tree mid-click (caret blink, output
-                        // arriving) can never drop it — and it feels instant,
-                        // like the browser/IDE tab strips.
-                        OnMouseDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
-                                if ev.Button != platform.ButtonLeft {
-                                        return
-                                }
-                                redraw(func(state *Workspace) {
-                                        if state.Active != idx {
-                                                state.completion = nil
-                                                state.documentation = nil
-                                                state.languageRequest++
-                                        }
-                                        state.Active = idx
-                                })
-                                w.Focus(ws.FocusEditor)
-                        }).
-                        OnRightDown(func(ev platform.MouseDownEvent, w *gpui.Window) {
-                                openContext(TabContextItems(update, buf.Path), ev.Position)
-                                w.Refresh()
-                        })
-                if active {
-                        tab = tab.BorderColor(t.Accent)
-                }
-
-                tab = tab.Child(ui.FileTypeIcon(buf.Name, t))
-                tab = tab.Child(elements.NewDiv().W(ui.Px(6)))
-                tab = tab.Child(elements.NewText(buf.Name).WithTextColor(labelColor))
-                // An unmistakable unsaved marker stays visible even on inactive tabs.
-                if buf.Dirty {
-                        tab = tab.Child(elements.NewDiv().Ml(ui.Px(4)).W(ui.Px(8)).H(ui.Px(8)).FlexShrink(0).Rounded(ui.AbsPx(4)).BgColor(t.Text))
-                }
-                close := elements.NewDiv().
-                        ID(elements.ButtonID("close-" + buf.Name)).
-                        TooltipBuilder(ui.Tooltip("Close " + buf.Name)).
-                        Flex().ItemsCenter().JustifyCenter().
-                        W(ui.Px(18)).H(ui.Px(18)).Rounded(ui.AbsPx(4)).
-                        CursorPointer().
-                        // A 12px glyph centers in the 18px box; the default
-                        // 16px line box is taller than the button, which made
-                        // the hover highlight look shifted.
-                        TextSize(ui.AbsPx(12)).
-                        Child(elements.NewText("x").WithTextColor(t.Overlay)).
-                        Hover(func(s *style.StyleRefinement) { s.BgColor(t.Surface2) }).
-                        OnClick(func(ev gpui.ClickEvent, w *gpui.Window) {
-                                redraw(func(state *Workspace) {
-                                        if state.Active != idx {
-                                                state.Active = idx
-                                        }
-                                        state.CloseEditor()
-                                })
-                        })
-                tab = tab.Child(elements.NewDiv().W(ui.Px(6))).Child(close)
-                tabsRow = tabsRow.Child(tab)
-        }
-        // Trailing filler keeps few tabs left-aligned inside the strip; when
-        // the tabs overflow, it just follows the last tab off-screen.
-        tabsRow = tabsRow.Child(elements.NewDiv().FlexGrow(1))
-        if b := ws.Buf(); b != nil && b.Kind == editor.KindText && editor.Language(b.Name) == "markdown" {
-                preview := ws.markdownPreview[b] != nil && ws.markdownPreview[b].enabled
-                label := "Preview"
-                if preview {
-                        label = "Source"
-                }
-                button := elements.NewDiv().ID(elements.ButtonID("markdown-preview-toggle")).Flex().ItemsCenter().Px(ui.DefPx(12)).Gap(ui.DefPx(6)).CursorPointer().
-                        Hover(func(s *style.StyleRefinement) { s.BgColor(t.Surface1) }).
-                        OnClick(func(_ gpui.ClickEvent, w *gpui.Window) {
-                                redraw(func(s *Workspace) { s.toggleMarkdownPreview(b) })
-                                w.Focus(ws.FocusEditor)
-                        }).
-                        Child(elements.NewText("◧").WithTextColor(t.Accent)).Child(elements.NewText(label).WithTextColor(t.Text))
-                tabBar = tabBar.Child(button)
-        }
-        if ws.StatusError != "" {
-                tabBar = tabBar.Child(elements.NewDiv().Flex().ItemsCenter().Px(ui.DefPx(10)).
-                        Child(elements.NewText(ws.StatusError).WithTextColor(t.Red)))
         }
 
         // -----------------------------------------------------------------------
-        // Editor pane
+        // Editor pane (dock center: one kit panel per buffer)
         // -----------------------------------------------------------------------
-        buf := ws.Buf()
         // The editor lives inside an overflow-hidden, flex-filling wrapper:
         // the pane's own content (visible code rows, gutter) must never
         // contribute its height to the workspace row's automatic minimum —
@@ -361,221 +273,10 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         // text was clipped by the tab strip.
         editorArea := elements.NewDiv().Flex().FlexBasis(ui.Px(0)).FlexGrow(1).FlexShrink(1).
                 OverflowHidden().BgColor(t.EditorBg)
-        if buf != nil {
-                if state := ws.markdownPreview[buf]; state != nil && state.enabled && buf.Kind == editor.KindText && editor.Language(buf.Name) == "markdown" {
-                        if state.view == nil {
-                                state.view = newMarkdownView(buf.Text())
-                                state.revision = buf.Revision
-                                w.OnNextFrame(func(nw *gpui.Window) { nw.Refresh() })
-                        } else if state.revision != buf.Revision {
-                                state.view.setSource(buf.Text())
-                                state.revision = buf.Revision
-                        }
-                        state.view.measureCode = func(s string) float32 { return measureTextWidth(w, s, true) }
-                        previewW := winW - ws.paneLeft()
-                        previewW = max(float32(1), previewW)
-                        documentW := max(float32(1), min(float32(900), previewW-72))
-                        content := elements.NewDiv().Flex().FlexCol().ItemsCenter().W(ui.Px(previewW)).MinW_0().Py(ui.DefPx(24)).Child(renderMarkdownBlocks(state.view.root, state.view.source, t, true, buf.Path, markdownLinkHandler(ws, buf.Path, update, w), documentW, state.view))
-                        editorArea.Child(markdownScroll(state.view, content, t, "markdown-preview", ws.FocusEditor, func() { update(func(s *Workspace) { s.Save() }) }))
-                } else {
-                        switch buf.Kind {
-                        case editor.KindDiff:
-                                editorArea.Child(renderGitDiff(ws, buf, t, update))
-                        case editor.KindHex:
-                                // Binary files open as a read-only hex dump (opening big
-                                // binaries as text was the app-killer).
-                                editorArea.Child(editor.RenderHexPane(editor.HexConfig{
-                                        Buf:         buf,
-                                        Theme:       t,
-                                        CharAdvance: ws.CharAdvance,
-                                        LineHeight:  ws.LineHeight,
-                                        Scroll:      ws.scroll(),
-                                        ScrollF:     ws.scrollF(),
-                                        ViewportH:   ws.paneHeight(),
-                                        ViewportW:   ws.paneWidth(),
-                                        FontSizePx:  float32(ws.Cfg.Editor.FontSize),
-                                        Focus:       ws.FocusEditor,
-                                        OnWheelScroll: func(deltaF float32) {
-                                                update(func(state *Workspace) { state.addScrollDelta(deltaF) })
-                                        },
-                                        OnScroll: func(delta int) {
-                                                update(func(state *Workspace) { state.setScroll(state.scroll() + delta) })
-                                        },
-                                }))
-                        case editor.KindImage:
-                                // Supported images open in the zoomable/pannable viewer.
-                                idx := ws.Active
-                                editorArea.Child(editor.RenderImagePane(editor.ImageConfig{
-                                        Buf:       buf,
-                                        Theme:     t,
-                                        ViewportW: ws.paneWidth(),
-                                        ViewportH: ws.paneHeight(),
-                                        Zoom:      ws.imgZoom(idx),
-                                        PanX:      ws.imgPan(idx)[0],
-                                        PanY:      ws.imgPan(idx)[1],
-                                        Fit:       ws.imgFit(idx),
-                                        Focus:     ws.FocusEditor,
-                                        OnZoomAt: func(zoom, panX, panY float32) {
-                                                update(func(state *Workspace) {
-                                                        state.setImgZoom(zoom)
-                                                        state.setImgPan(panX, panY)
-                                                        state.setImgFit(false)
-                                                })
-                                        },
-                                        OnDragStart: func(x, y float32) {
-                                                update(func(state *Workspace) { state.imgDragX, state.imgDragY = x, y })
-                                        },
-                                        OnDragMove: func(x, y float32) {
-                                                update(func(state *Workspace) {
-                                                        dx, dy := x-state.imgDragX, y-state.imgDragY
-                                                        state.imgDragX, state.imgDragY = x, y
-                                                        state.setImgPan(state.imgPan(state.Active)[0]+dx, state.imgPan(state.Active)[1]+dy)
-                                                        state.setImgFit(false)
-                                                })
-                                        },
-                                        OnPan: func(dx, dy float32) {
-                                                update(func(state *Workspace) {
-                                                        state.setImgPan(state.imgPan(state.Active)[0]+dx, state.imgPan(state.Active)[1]+dy)
-                                                        state.setImgFit(false)
-                                                })
-                                        },
-                                        OnToggleFit: func() {
-                                                update(func(state *Workspace) { state.toggleImgFit() })
-                                        },
-                                }))
-                        default:
-                                marks, execution := ws.debugMarkers(buf, debugSnap)
-                                var toggleBreakpoint func(int)
-                                if canBreakpoint(buf) {
-                                        toggleBreakpoint = func(line int) {
-                                                update(func(s *Workspace) { s.toggleBreakpoint(buf, line) })
-                                                w.Focus(ws.FocusEditor)
-                                        }
-                                }
-                                _, caretLineWidth := ws.codeShaper.CaretMetrics(buf, t)
-                                editorArea.Child(editor.RenderPane(editor.PaneConfig{
-                                        Buf:             buf,
-                                        Theme:           t,
-                                        Metrics:         editor.Metrics{CharAdvance: ws.CharAdvance, LineHeight: ws.LineHeight},
-                                        Shaper:          ws.codeShaper,
-                                        CaretLineWidth:  caretLineWidth,
-                                        Scroll:          ws.scroll(),
-                                        ScrollF:         ws.scrollF(),
-                                        ScrollX:         ws.scrollX(),
-                                        ViewportH:       ws.paneHeight(),
-                                        ViewportW:       ws.paneWidth(),
-                                        ShowGutter:      ws.ShowLineNumbers,
-                                        Breakpoints:     marks,
-                                        ExecutionLine:   execution,
-                                        OnBreakpoint:    toggleBreakpoint,
-                                        ShowMinimap:     ws.Cfg.Editor.ShowMinimap,
-                                        ShowIndentGuides: ws.Cfg.Editor.IndentGuidesEnabled(),
-                                        FontSizePx:      float32(ws.Cfg.Editor.FontSize),
-                                        AutoClosePairs:  ws.Cfg.Editor.AutoCloseEnabled(),
-                                        RainbowBrackets: ws.Cfg.Editor.RainbowEnabled(),
-                                        DiffLines:       ws.editorDiffLines(buf),
-                                        DiffSegments:    ws.editorDiffSegments(buf),
-                                        MinimapDrag:     ws.mmDrag,
-                                        Find:            ws.Find,
-                                        Focus:           ws.FocusEditor,
-                                        CaretVisible:    ws.CaretVisible,
-                                        OnScrollX: func(dx float32) {
-                                                update(func(state *Workspace) { state.addScrollX(dx) })
-                                        },
-                                        OnEdit: func(f func(*editor.Buffer)) {
-                                                update(func(state *Workspace) {
-                                                        state.NoteCaretActivity()
-                                                        if b := state.Buf(); b != nil {
-                                                                revision, cursor := b.Revision, b.Cursor
-                                                                f(b)
-                                                                state.changedLanguage(b, revision, cursor)
-                                                                // Keep the caret visible when edits
-                                                                // or cursor moves run past the
-                                                                // right edge (horizontal pan).
-                                                                state.scrollCaretIntoViewX()
-                                                        }
-                                                })
-                                        },
-                                        OnKey: func(ev platform.KeyDownEvent) bool {
-                                                k := ev.Keystroke
-                                                if (k.Modifiers.Control || k.Modifiers.Platform) && !k.Modifiers.Alt && !k.Modifiers.Shift && k.Key == "q" {
-                                                        update(func(s *Workspace) { s.showCaretDocumentation() })
-                                                        return true
-                                                }
-                                                if (k.Modifiers.Control || k.Modifiers.Platform) && (k.Key == "space" || k.Key == " ") {
-                                                        update(func(s *Workspace) {
-                                                                if b := s.Buf(); b != nil {
-                                                                        s.completion = nil
-                                                                        s.documentation = nil
-                                                                        s.requestLanguage(b, "completion", b.Cursor, 0, 0)
-                                                                }
-                                                        })
-                                                        return true
-                                                }
-                                                if k.Key == "escape" {
-                                                        visible := ws.completion != nil || ws.documentation != nil
-                                                        update(func(s *Workspace) { s.completion = nil; s.documentation = nil; s.languageRequest++ })
-                                                        return visible
-                                                }
-                                                if c := ws.completion; c != nil && c.buffer == ws.Buf() {
-                                                        switch k.Key {
-                                                        case "up", "down":
-                                                                update(func(s *Workspace) {
-                                                                        if s.completion != nil {
-                                                                                delta := 1
-                                                                                if k.Key == "up" {
-                                                                                        delta = -1
-                                                                                }
-                                                                                n := len(s.completion.items)
-                                                                                s.completion.selected = (s.completion.selected + delta + n) % n
-                                                                        }
-                                                                })
-                                                                return true
-                                                        case "enter", "tab":
-                                                                update(func(s *Workspace) {
-                                                                        if s.completion != nil {
-                                                                                s.acceptCompletion(s.completion.selected)
-                                                                        }
-                                                                })
-                                                                return true
-                                                        }
-                                                }
-                                                return false
-                                        },
-                                        OnDefinition: func(offset int) {
-                                                update(func(s *Workspace) {
-                                                        if b := s.Buf(); b != nil {
-                                                                s.completion = nil
-                                                                s.documentation = nil
-                                                                s.requestLanguage(b, "definition", offset, 0, 0)
-                                                        }
-                                                })
-                                        },
-                                        OnScroll: func(delta int) {
-                                                update(func(state *Workspace) { state.setScroll(state.scroll() + delta) })
-                                        },
-                                        // Absolute seeks: drag listeners can belong to an older
-                                        // frame (see editor.PaneConfig.OnScrollTo), so the rail
-                                        // seeks land exactly instead of compounding relative
-                                        // deltas against a stale scroll.
-                                        OnScrollTo: func(target int) {
-                                                update(func(state *Workspace) { state.setScroll(target) })
-                                        },
-                                        OnWheelScroll: func(deltaF float32) {
-                                                update(func(state *Workspace) { state.addScrollDelta(deltaF) })
-                                        },
-                                        OnContext: func(pos geometry.Point[geometry.Pixels]) {
-                                                openContext(EditorContextItems(update, w, ws), pos)
-                                        },
-                                        OnSave: func() { update(func(s *Workspace) { s.Save() }); w.Refresh() },
-                                        OnFind: func() { update(func(s *Workspace) { s.OpenFind() }); w.Focus(ws.FocusFind); w.Refresh() },
-                                        OnTerminalToggle: func() {
-                                                update(func(s *Workspace) { s.ToggleTerminal(w) })
-                                                w.Refresh()
-                                        },
-                                }))
-                        }
-                }
+        if len(ws.Buffers) > 0 {
+                fr := editorFrame{theme: t, update: update, winW: winW, winH: winH, openContext: openContext, debugSnap: debugSnap}
+                ws.syncEditorDock(fr)
+                editorArea = editorArea.Child(ws.editorDock)
         } else {
                 editorArea.Child(renderEmptyState(ws, t, update, w))
         }
@@ -608,6 +309,8 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                         Height:      ws.effectiveTermHeight(),
                         CharAdvance: ws.CharAdvance,
                         LineHeight:  ws.LineHeight,
+                        CaretTop:    ws.MonoCaretTop,
+                        CaretHeight: ws.MonoCaretHeight,
                         BodyWidth:   ws.paneWidth(),
                         FontSizePx:  float32(ws.Cfg.Editor.FontSize),
                         Focus:       ws.FocusTerminal,
@@ -633,7 +336,8 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                         },
                         // The dock's top edge follows the pointer while the
                         // user drags the strip/header (the upstream editor's dock resize).
-                        OnResize: func(y float32) {
+                        ResizeActive: &ws.gripDrag.active,
+						OnResize: func(y float32) {
                                 update(func(s *Workspace) { s.SetTermHeight(y) })
                                 w.Refresh()
                         },
@@ -739,7 +443,8 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                         },
                         // The panel's inner edge follows the pointer while
                         // the user drags the grip (the upstream editor's dock resize).
-                        OnResizeWidth: func(x float32) {
+                        GripDrag: &ws.gripDrag,
+			OnResizeWidth: func(x float32) {
                                 update(func(s *Workspace) { s.SetTreeWidth(x) })
                                 w.Refresh()
                         },
@@ -750,7 +455,7 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         // Status bar
         // -----------------------------------------------------------------------
         if ws.tools.left != "" {
-                treePanel = renderLeftTool(ws, t, update, w)
+		treePanel = renderLeftTool(ws, t, update, w, openContext)
         }
         if ws.tools.left == "git" && ws.tools.gitRefresh && !ws.tools.gitRefreshQueued && ws.tools.gitOp == nil {
                 ws.tools.gitRefreshQueued = true
@@ -785,7 +490,7 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         if treePanel != nil && !maximizedTerm {
                 mainRow = mainRow.Child(treePanel)
         }
-        editorCol := elements.NewDiv().ID(ui.StructID("editor-col")).Flex().FlexCol().FlexBasis(ui.Px(0)).FlexGrow(1).MinW_0()
+        editorCol := elements.NewDiv().ID(ui.StructID("editor-col")).Flex().FlexCol().Relative().FlexBasis(ui.Px(0)).FlexGrow(1).MinW_0()
         if maximizedTerm {
                 editorCol = editorCol.Child(termPanel)
         } else {
@@ -819,7 +524,14 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         if ws.ShowGitLog && !maximizedTerm {
         	editorCol = editorCol.Child(renderGitLog(ws, t, update, w))
         }
+
         mainRow = mainRow.Child(editorCol)
+        if ws.db.panelOpen && !maximizedTerm {
+        	mainRow = mainRow.Child(renderDBRightPanel(ws, t, update, w, openContext))
+        }
+        if ws.tools.rail && !maximizedTerm {
+                mainRow = mainRow.Child(renderRightRail(ws, t, update))
+        }
 
         root := elements.NewDiv().ID(ui.StructID("root")).Flex().FlexCol().FlexGrow(1).Relative().BgColor(t.EditorBg)
         // The custom title bar rides above the menu bar when the platform
@@ -850,6 +562,13 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                 update(func(s *Workspace) { s.OpenSettings() })
         })
         onCommandPaletteAction(w, func() { openCommandPalette(w) })
+	onDatabaseAPIActions(w,
+		func() { update(func(s *Workspace) { s.toggleDBExplorerTab(update, w) }); w.Refresh() },
+		func() { update(func(s *Workspace) { s.toggleAPIExplorerTab(update, w) }); w.Refresh() })
+	onDBKeyActions(w, func(cmd string) {
+		update(func(s *Workspace) { s.dbKeyboardAction(cmd, update, w) })
+		w.Refresh()
+	})
         onFileSearchAction(w, func(mode searchMode) { ws.openFileSearch(mode, update, w) })
         onProjectAndGoActions(w, func() { toggleProject(w) }, func(action goAction) { ws.startGoAction(action, update, w) }, func() { update(func(s *Workspace) { s.toggleProblems() }); w.Refresh() })
         gpui.OnAction(w, func(a debugKeyAction, phase gpui.DispatchPhase, win *gpui.Window) {
@@ -947,6 +666,32 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                         	s.toggleProblems()
                         case commandToggleGitLog:
                         	s.toggleGitLog(update, win)
+			case commandToggleDatabase:
+				s.toggleDBExplorerTab(update, win)
+			case commandToggleAPI:
+				s.toggleAPIExplorerTab(update, win)
+			case commandNewSQLConsole:
+				s.ensureDBProfiles()
+				opened := false
+				for _, p := range s.db.profiles {
+					if s.dbSession(p.ID) != nil {
+						s.openDBConsole(p, s.dbDefaultSchema(p))
+						opened = true
+						break
+					}
+				}
+				if !opened {
+					s.dbConnect = newDBConnectState(s, nil)
+					s.toggleDBExplorerTab(update, win)
+				}
+			case commandNewAPIRequest:
+				s.toggleAPIExplorerTab(update, win)
+				dir := s.ensureDefaultAPICollection()
+				s.promptNewAPIRequest(dir, update, win)
+			case commandSendAPIRequest:
+				if b := s.Buf(); b != nil && b.Kind == editor.KindAPIRequest {
+					s.sendAPITab(b, update, win)
+				}
                         }
                 })
                 if openNativePicker {
@@ -975,33 +720,6 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
                 win.Refresh()
         }
 
-        if ws.Popup != nil {
-                popupCfg := ui.PopupConfig{
-                        State:      ws.Popup,
-                        Theme:      t,
-                        WindowSize: winSize,
-                        Focus:      ws.FocusPopup,
-                        Measure:    measureUI,
-                        Update: func(f func(*ui.PopupState)) {
-                                update(func(s *Workspace) {
-                                        if s.Popup != nil {
-                                                f(s.Popup)
-                                        }
-                                })
-                        },
-                        OnClose:      closePopup,
-                        RestoreFocus: focusEditor,
-                }
-                // A top-level dropdown keeps the menu bar itself interactive:
-                // the hover strip rides above the dismiss layer so moving the
-                // pointer across the bar switches menus (and clicking a title
-                // toggles) without closing first — the standard IDE menu-bar
-                // behavior.
-                if ws.Menu.Open >= 0 {
-                        popupCfg.MenuBarElement = ui.MenuHoverStrip(menuCfg, ws.TitleBarH, winW)
-                }
-                root = root.Children(ui.RenderPopupLayer(popupCfg)...)
-        }
         if ws.CommandPalette != nil {
                 root = root.Children(RenderCommandPalette(ws.CommandPalette, t, ws.FocusCommand,
                         func(f func(*CommandPaletteState)) {
@@ -1052,6 +770,15 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         if ws.launchEditor != nil {
                 root = root.Children(renderLaunchEditor(ws, t, update, winSize)...)
         }
+	if ws.dbInsert != nil {
+		root = root.Children(renderDBInsertModal(ws, ws.dbInsert, t, update, winW, winH, w)...)
+	}
+	if ws.dbConnect != nil {
+		root = root.Children(renderDBConnectDialog(ws, ws.dbConnect, t, update, winW, winH, w, openContext)...)
+	}
+	if ws.apiEnvEdit != nil {
+		root = root.Children(renderEnvEditorModal(ws, ws.apiEnvEdit, t, update, winW, winH, w)...)
+	}
         if ws.Prompt != nil {
                 root = root.Children(renderPrompt(ws, t, update, focusEditor, winW, winH)...)
         }
@@ -1065,7 +792,37 @@ func (ws *Workspace) Render(handle *gpui.WindowHandle[Workspace], cx *app.App, w
         if ws.LangMenu != nil {
                 root = root.Children(renderLangMenu(ws, t, update, focusEditor, winW, winH)...)
         }
-
+	// The popup layer renders LAST, above every modal, so dropdown
+	// menus opened from inside dialogs (connect dialog, request
+	// method picker) are never painted under the modal card.
+if ws.Popup != nil {
+                popupCfg := ui.PopupConfig{
+                        State:      ws.Popup,
+                        Theme:      t,
+                        WindowSize: winSize,
+                        Focus:      ws.FocusPopup,
+                        Measure:    measureUI,
+                        Update: func(f func(*ui.PopupState)) {
+                                update(func(s *Workspace) {
+                                        if s.Popup != nil {
+                                                f(s.Popup)
+                                        }
+                                })
+                        },
+                        OnClose:      closePopup,
+                        RestoreFocus: focusEditor,
+                }
+                // A top-level dropdown keeps the menu bar itself interactive:
+                // the hover strip rides above the dismiss layer so moving the
+                // pointer across the bar switches menus (and clicking a title
+                // toggles) without closing first — the standard IDE menu-bar
+                // behavior.
+                if ws.Menu.Open >= 0 {
+                        popupCfg.MenuBarElement = ui.MenuHoverStrip(menuCfg, ws.TitleBarH, winW)
+                }
+                root = root.Children(ui.RenderPopupLayer(popupCfg)...)
+        }
+        
         // Smooth wheel scrolling: while the active buffer's ease trails its
         // target, keep the frame loop alive — the next-frame callback advances
         // the ease one frame at a time (frame-rate independent; it snaps and

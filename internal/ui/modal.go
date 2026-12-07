@@ -112,11 +112,19 @@ func Button(id, label string, t Theme, accent bool, onClick func(w *gpui.Window)
 	fg := t.Text
 	if accent {
 		bg = t.Accent
+		// Contrast follows the accent's luminance: pale accents
+		// (Catppuccin blue) take dark text, saturated ones
+		// (IntelliJ #3574F0) take white.
+		c := t.Accent.ToRgb()
+		if 0.299*float64(c.R)+0.587*float64(c.G)+0.114*float64(c.B) > 0.6 {
 		fg = gc.RGB(0x1e1e2e).Hsla()
+		} else {
+			fg = gc.RGB(0xffffff).Hsla()
+		}
 	}
 	return elements.NewDiv().
 		ID(elements.ButtonID(id)).
-		Flex().ItemsCenter().JustifyCenter().
+		Flex().FlexShrink(0).ItemsCenter().JustifyCenter().
 		H(Px(26)).Px(DefPx(14)).
 		BgColor(bg).Rounded(AbsPx(4)).
 		CursorPointer().

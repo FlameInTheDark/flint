@@ -1036,7 +1036,7 @@ func renderDebug(ws *Workspace, snap debugger.Snapshot, t ui.Theme, update updat
                 Child(ui.EdgeStrip("t", t.Surface1)).
                 // The dock resize strip rides the panel's top edge: dragging it
                 // re-anchors the shared dock height (same as the terminal's edge).
-                Child(renderDockResize("debug-resize", t, func(y float32, w *gpui.Window) {
+                Child(renderDockResize("debug-resize", t, &ws.gripDrag, func(y float32, w *gpui.Window) {
                         update(func(s *Workspace) { s.SetTermHeight(y) })
                         w.Refresh()
                 })).

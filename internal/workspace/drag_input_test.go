@@ -142,7 +142,7 @@ func TestRailDragCoalescingInWindow(t *testing.T) {
 			_, handle, ap := openLeftGapScene(t, true, buf)
 			var bounds geometry.Bounds[geometry.Pixels]
 			for _, hb := range handle.Window.RenderedHitboxes() {
-				if hb.Key == key {
+				if strings.HasPrefix(hb.Key, key) {
 					bounds = hb.Bounds
 				}
 			}

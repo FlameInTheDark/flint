@@ -49,7 +49,7 @@ func BenchmarkRailDragEvents(b *testing.B) {
 			_, handle, _ := openLeftGapScene(b, true, buf)
 			var bounds geometry.Bounds[geometry.Pixels]
 			for _, hb := range handle.Window.RenderedHitboxes() {
-				if hb.Key == "n:btn-vscroll" {
+				if strings.HasPrefix(hb.Key, "n:btn-vscroll") {
 					bounds = hb.Bounds
 				}
 			}

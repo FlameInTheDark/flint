@@ -238,12 +238,11 @@ func TestVisualTabIconsCentered(t *testing.T) {
 
 	hw := hp.LastWindow()
 	img := hw.Image()
-	// The .go tab icon paints in the fixed Go accent color (see
-	// ui.FileAccentColor — file-type glyphs no longer tint with the
-	// theme). Collect its pixels inside the tab bar band and require the
-	// icon's ink to be vertically centered around the band's middle, not
-	// glued to the top.
-	goIcon := ui.FileAccentColor("main.go", handle.View.Read(cx).Theme()).ToRgb()
+	// The kit dock tab icon is a lucide outline painted in the active
+	// tab foreground (the kit bridge maps it from theme.Text). Collect
+	// its pixels inside the tab bar band and require the icon's ink to
+	// be vertically centered around the band's middle, not glued to the top.
+	goIcon := handle.View.Read(cx).Theme().Text.ToRgb()
 	top := float32(ui.MenuBarHeight)
 	bottom := top + ui.TabBarHeight
 	minY, maxY := float32(1e9), float32(-1)

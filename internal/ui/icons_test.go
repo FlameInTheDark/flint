@@ -9,6 +9,8 @@ import (
         "github.com/FlameInTheDark/go-gpui/gpui"
         "github.com/FlameInTheDark/go-gpui/platform"
         "github.com/FlameInTheDark/go-gpui/platform/headless"
+
+        kiticons "github.com/FlameInTheDark/go-gpui-kit/icons"
 )
 
 func TestLucideToolbarIconsPaint(t *testing.T) {
@@ -42,12 +44,15 @@ func TestLucideToolbarIconsPaint(t *testing.T) {
 // Profiler's open-file button painted as a blank gray square.
 func TestToolbarIconNamesResolve(t *testing.T) {
         for name, lucide := range toolbarIconNames {
-                if _, ok := lucideIcons[lucide]; !ok {
+                if !kiticons.Exists(kiticons.IconName(lucide)) {
                         t.Errorf("toolbarIconNames[%q] -> %q has no Lucide geometry", name, lucide)
                 }
         }
         // The ids the panels pass to ToolbarIcon today.
-        for _, id := range []string{"upload", "run", "stop", "close", "search"} {
+        for _, id := range []string{"upload", "run", "stop", "close", "search",
+		// DB/API panel ids: a missing mapping renders an empty glyph
+		// (the blank gray square in the Database/API headers).
+		"plus", "folder", "history", "database", "api", "table", "delete", "globe", "settings", "refresh"} {
                 if _, ok := toolbarIconNames[id]; !ok {
                         t.Errorf("toolbar id %q is not mapped", id)
                 }

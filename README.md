@@ -11,6 +11,8 @@
 - **Edit and navigate:** syntax highlighting, a project tree, project-wide search, a command palette, and a minimap.
 - **Run and debug Go:** saved launch configurations, build and test commands, and breakpoint debugging with Delve.
 - **Stay in the editor:** use the integrated terminal, preview CommonMark and GitHub Flavored Markdown, and review side-by-side Git diffs.
+- **Database client:** browse data sources in the **Database** right panel (right rail, Ctrl+Shift+D) — PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, ClickHouse, DuckDB (via the `duckdb` CLI), MongoDB, Redis, Cassandra/ScyllaDB, and Elasticsearch/OpenSearch. Run SQL in console tabs (**Ctrl+Enter**), browse and edit tables in the data editor (filter, sort, paginate, submit cell edits), and view DDL. Passwords live in a local vault (`secrets.json`, owner-only), never in connection files; project-shared connections live in `.flint/connections.json` without secrets.
+- **API client:** the **API Client** tab (right rail, Ctrl+Shift+I) manages Postman/Bruno-style collections stored as Flint `.api` files (git-friendly text format; legacy Bruno `.bru` collections still open, and Bruno/Postman export remains available). Edit requests in tabs (params, headers, body incl. form/multipart/GraphQL, auth incl. Basic/Bearer/API-key/OAuth2), send with **Ctrl+Enter** in the URL bar, inspect pretty responses, headers, cookies and assertion results, keep per-collection environments and local variables, import Postman/OpenAPI/cURL, export Postman/HAR, and run whole collections. See [the scripting & testing guide](docs/api-scripting.md) for the full script API.
 - **See your work at a glance:** when a folder is a Git repository, the editor gutter draws change bars per line (green added, blue changed, a red marker where content was removed) and the project tree colors files and folders by their status with one-letter badges — modified **M**, staged **A/M**, new **U**, deleted **D**, conflicts **C**; git-ignored entries dim. Contiguous changed lines draw as one continuous bar, and the scrollbar carries colored segments for each changed region.
 
 ## Quick start
@@ -32,6 +34,7 @@ Use `go build .` to build a binary. On Windows, use `go build -ldflags "-H windo
 | `go install golang.org/x/tools/gopls@latest` | Go completion (**Ctrl+Space**), go to definition (**Ctrl+click**), and documentation (**Ctrl+Q**). |
 | `go install github.com/go-delve/delve/cmd/dlv@latest` | Go debugging with the **Debug** button or the **Run** menu. |
 | `git` | View diffs and history, stage changes, commit, fetch, and push. |
+| `duckdb` | Enables the DuckDB engine in the Database tool window (no pure-Go driver exists; the CLI is shelled out to). |
 
 ## Shortcuts
 
@@ -45,6 +48,9 @@ Use `go build .` to build a binary. On Windows, use `go build -ldflags "-H windo
 | Run / stop a Go task | **Shift+F10** / **Ctrl+F2** |
 | Start / stop debugging | **Shift+F9** / **Shift+F5** |
 | Toggle a breakpoint | **F9** |
+| Toggle Database panel | **Ctrl+Shift+D** |
+| Toggle API client panel | **Ctrl+Shift+I** |
+| Execute SQL console / send API request | **Ctrl+Enter** (in the respective tab) |
 
 The **Run** and **Debug** buttons each switch to **Stop** while their task or session is active. Use the **Run** menu to debug package tests or manage launch configurations. On a Markdown tab, click **Preview** to switch from source to rendered Markdown.
 
@@ -59,6 +65,24 @@ Open **Git Version Control** in the tool rail.
 - **Tree VCS context menu:** right-clicking a file or folder inside a repository offers **Add to .gitignore** (writes the repo-relative path — directories get a trailing slash — creating `.gitignore` when missing; the entry goes dim and the item disables once present), plus **Stage**, **Unstage**, and **Discard Changes…** (with a confirmation; only unstaged working-tree changes, untracked files are never deleted). Items enable per the node's current status, and every action runs off the UI thread like the rest of the Git plumbing.
 
 Flint uses your Git configuration, credential helper, and SSH agent. Set up authentication outside Flint if needed. Flint does not force-push when a push is rejected.
+
+## Database
+
+Open **Database** on the right side (right-rail icon or **Ctrl+Shift+D**) — an IntelliJ-style structure dock with the schema tree on top and the selected object's detail below. Add a data source with **+** and connect; expand a connection to browse schemas, tables and views, click a table to open its data in an editor tab, right-click for DDL and console actions. The panel width drags from its left edge.
+
+- **Consoles:** one tab per connection/schema. **Ctrl+Enter** runs the selection (or every statement in the editor — strings, comments and PostgreSQL dollar-quoting are respected). Results land in a grid under the editor with per-statement summaries; history is kept per connection. MongoDB consoles accept `db.coll.find({...})` / `aggregate(...)`, Redis consoles take one command per line set, and Elasticsearch consoles take Query DSL JSON or a `POST /index/_search` request line.
+- **Data editor:** server-side filtering (`WHERE` fragment), sorting, and pagination; double-click a cell to edit, then **Submit** to apply generated `UPDATE`/`DELETE` statements keyed by primary key. Views and non-SQL engines are read-only in the grid.
+- **Connections** are stored in `~/.go-gpui/editor/connections.json`; passwords go to the owner-only vault next to it and are referenced, never embedded. Profiles marked *Share with project* also appear in `.flint/connections.json` (secret-free, safe to commit).
+- Engines are pure-Go drivers (PostgreSQL via pgx, MySQL, SQLite via modernc, SQL Server, ClickHouse, MongoDB, Redis, Cassandra) except DuckDB, which shells out to the `duckdb` CLI when present. Read-only profiles reject write statements.
+
+## API client
+
+Open **API Client** as an editor tab (right-rail icon or **Ctrl+Shift+I**): collections sidebar on the left with a prominent **+ New Request** button, selected-request summary and history on the right. Requests open as editor tabs with the response docked on the right side of the request pane. A collection is a folder of Flint `.api` requests (plus `collection.api` inheritance and an `environments/` folder; legacy Bruno `.bru` collections still open) — open any collection folder, create requests from the tree, or import:
+
+- **Requests:** method + URL bar (**Ctrl+Enter** sends), Params (query/path), Headers, Body (raw, form, multipart, GraphQL, file), Auth (Basic, Bearer, API key in header/query, OAuth2 client-credentials/password), Scripts & Tests — full JavaScript via ekuma (vars with has/unset, request mutation, sendRequest, response objects, chai-style expect/assert, crypto and XML helpers; collection/folder inherited scripts run around the request's own, including in collection runs) — and per-request Settings (timeout, redirects, TLS verification). **Ctrl+S** writes the `.api` file.
+- **Variables:** `{{name}}` templates resolve through process env → Local (per project, never written to files) → collection/folder vars → the selected environment → request vars. Post-response vars capture `{{res.body.path}}`-style values back into Local. Secret environment variables live in the vault by name.
+- **Responses:** status/time/size line, pretty or raw body, headers, cookies, declarative assertion results, and a small console log. Sent requests land in History.
+- **Import/export:** Postman Collection v2.1, OpenAPI 3.x, and pasted cURL commands import; collections export back to Postman JSON and sessions to HAR. **Run** executes a whole collection or folder sequentially with a pass/fail summary.
 
 ## Settings
 

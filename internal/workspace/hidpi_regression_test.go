@@ -296,10 +296,10 @@ func TestSvgIconsAtHiDPIScale(t *testing.T) {
 			scale, rowsWithIcon, wantRows, shot)
 	}
 
-	// Tab icons: the main.go tab's Go wordmark glyph must sit inside the
-	// tab's left half (x < 140 device px), not at the window origin. The
-	// glyph paints in the fixed Go accent color (see ui.FileAccentColor).
-	goIcon := ui.FileAccentColor("main.go", handle.View.Read(cx).Theme()).ToRgb()
+	// Tab icons: the main.go tab's kit lucide icon must sit inside the
+	// tab's left half (x < 140 device px), not at the window origin. It
+	// paints in the active tab foreground (theme.Text via the bridge).
+	goIcon := handle.View.Read(cx).Theme().Text.ToRgb()
 	tabTop := ui.MenuBarHeight * s
 	tabBot := tabTop + ui.TabBarHeight*s
 	iconInk := 0
